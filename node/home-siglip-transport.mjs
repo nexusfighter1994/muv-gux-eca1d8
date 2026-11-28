@@ -8,6 +8,8 @@ if(typeof sharedImagePreparer.stats==='function')globalThis.__vfHomeSiglipImageP
 // (slot busy) and remove stale 5s-cached health.active_tasks pre-rejection before POST /rank.
 // vf-custom:image-preparer-local-fastpath-v1 (2026-11-28): local FFlow reads bypass WAN semaphore;
 // external WAN image URLs use timeoutsModule.imageTimeoutMs(target) (25 s vs 180 s local).
+// vf-custom:siglip-submit-gate-v1 (2026-11-28): FIFO abort-aware submit gate right before POST /rank
+// so prefetched batches wait ready in RAM and dispatch in <5 ms without triggering Home PC HTTP 503 storms.
 export const RETRY_503_MAX=4;
 export const RETRY_503_BASE_MS=500;
 export const RETRY_503_STEP_MS=250;
@@ -25,16 +27,100 @@ function sleepSignal(ms,signal){
   });
 }
 
-export function createHomeSiglipRankSender({getScope,budget,readConfig,readToken,readTransfer,url,fflow,fetcher=fetch,prepareImages=sharedImagePreparer,localImagesModule=localImages,timeoutsModule=timeouts,retry503Max=RETRY_503_MAX,retry503Delay=defaultRetry503Delay}){
+export function createSubmitGate({readLimit=()=>8}={}){
+  let active=0,acquired=0,maxWaiting=0;
+  const waiting=[];
+  const limit=()=>{
+    try{
+      const n=Math.floor(Number(typeof readLimit==='function'?readLimit():readLimit));
+      return Number.isSafeInteger(n)&&n>=1?Math.min(25,n):1;
+    }catch{return 1;}
+  };
+  function pump(){
+    while(waiting.length>0){
+      const head=waiting[0];
+      if(head.signal?.aborted){
+        waiting.shift();
+        head.cleanup();
+        head.reject(head.signal.reason);
+        continue;
+      }
+      if(active>=limit())break;
+      waiting.shift();
+      head.cleanup();
+      active++;
+      acquired++;
+      let released=false;
+      head.resolve(()=>{
+        if(!released){
+          released=true;
+          active=Math.max(0,active-1);
+          pump();
+        }
+      });
+    }
+  }
+  function acquire(signal){
+    if(signal?.aborted)return Promise.reject(signal.reason);
+    if(active<limit()&&waiting.length===0){
+      active++;
+      acquired++;
+      let released=false;
+      return Promise.resolve(()=>{
+        if(!released){
+          released=true;
+          active=Math.max(0,active-1);
+          pump();
+        }
+      });
+    }
+    return new Promise((resolve,reject)=>{
+      const entry={
+        resolve,reject,signal,
+        cleanup(){signal?.removeEventListener('abort',onAbort);},
+      };
+      const onAbort=()=>{
+        const idx=waiting.indexOf(entry);
+        if(idx>=0)waiting.splice(idx,1);
+        entry.cleanup();
+        reject(signal.reason);
+        pump();
+      };
+      signal?.addEventListener('abort',onAbort,{once:true});
+      waiting.push(entry);
+      if(waiting.length>maxWaiting)maxWaiting=waiting.length;
+      pump();
+    });
+  }
+  return {
+    acquire,
+    stats:()=>({active,waiting:waiting.length,limit:limit(),acquired,maxWaiting}),
+  };
+}
+
+export function createHomeSiglipRankSender({getScope,budget,readConfig,readToken,readTransfer,url,fflow,fetcher=fetch,prepareImages=sharedImagePreparer,localImagesModule=localImages,timeoutsModule=timeouts,retry503Max=RETRY_503_MAX,retry503Delay=defaultRetry503Delay,submitGate}){
   fetcher=healthFastpath.createHealthFetch({url,fetcher});
   const imageFetcher=localImagesModule.createLocalImageFetch({trusted:fflow?.baseUrl?.(),fetcher});
-  return async function rankHome(body){
+  const gate=submitGate||createSubmitGate({
+    readLimit:()=>{
+      let live=0;
+      try{live=Number(globalThis.__vfHomeSiglipHealth?.getCapacity?.())||0;}catch{}
+      if(live>=1)return Math.min(25,Math.floor(live));
+      let cfg=8;
+      try{cfg=Number(readConfig()?.siglipConcurrency)||8;}catch{}
+      return Math.max(1,Math.min(25,Math.floor(cfg)));
+    },
+  });
+  if(!String(url||'').endsWith('/siglip')&&typeof gate?.stats==='function'){
+    globalThis.__vfHomeSiglipSubmitGateStats=gate.stats;
+  }
+  const rankHome=async function rankHome(body){
     const scope=getScope(),config=readConfig();
     if(!scope||config.enabled!==true||config.siglipEnabled!==true)return null;
     const deadlineAt=Date.now()+timeoutsModule.SIGLIP_MS;
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeoutsModule.SIGLIP_MS);
     const signal=scope.signal?AbortSignal.any([controller.signal,scope.signal]):controller.signal;
-    let ticket;
+    let ticket,releaseSubmit;
     async function read(response,limit,charged=false,readSignal=signal,onBytes){
       if(!response.ok)throw Error('HTTP '+response.status);
       if(Number(response.headers.get('content-length'))>limit)throw Error('image transfer limit');
@@ -59,7 +145,7 @@ export function createHomeSiglipRankSender({getScope,budget,readConfig,readToken
       const transfer=readTransfer(),imageLimit=transfer.siglipMaxImageMb*1024*1024,bodyLimit=Math.max(45,transfer.siglipMaxImageMb)*1024*1024;
       if(!Number.isSafeInteger(health.transferLimits?.siglipMaxImageMb)||health.transferLimits.siglipMaxImageMb<transfer.siglipMaxImageMb)return null;
       // Do not reject on stale cached health.active_tasks (cached up to 5s by siglip-health-fastpath):
-      // Home PC enforces siglipConcurrency atomically on POST /rank and transient 503s are retried below.
+      // submitGate enforces live siglipConcurrency before POST /rank and transient 503s are retried below.
       const trusted=fflow?.baseUrl?new URL(fflow.baseUrl()):null;
       if(body.candidates.some(candidate=>typeof candidate.image_url!=='string'))return null;
       let total=0;
@@ -83,6 +169,8 @@ export function createHomeSiglipRankSender({getScope,budget,readConfig,readToken
       const request={query:body.query,candidates,text_mode:mode};
       for(const key of ['queries','negative_queries','negative_weight'])if(body[key]!==undefined)request[key]=body[key];
       const payload=JSON.stringify(request);
+      releaseSubmit=await gate.acquire(signal);
+      signal.throwIfAborted();
       const retryStats=(globalThis.__vfHomeSiglip503Retry??={retries:0,recovered:0,gaveUp:0,last503At:null,lastRecoveredAt:null});
       scope.pcSubmitted=true;
       let response,retried=0;
@@ -107,8 +195,10 @@ export function createHomeSiglipRankSender({getScope,budget,readConfig,readToken
       for(const row of result.results)if(!expected.delete(row.id)||typeof row.score!=='number'||!Number.isFinite(row.score)||row.error)throw Error('invalid GPU ranking');
       if(retried>0){retryStats.recovered++;retryStats.lastRecoveredAt=new Date().toISOString();}
       return result;
-    }finally{scope.pcSubmitted=false;ticket?.close();clearTimeout(timer);controller.abort();}
+    }finally{scope.pcSubmitted=false;ticket?.close();releaseSubmit?.();clearTimeout(timer);controller.abort();}
   };
+  rankHome.submitGate=gate;
+  return rankHome;
 }
 
 export function createHomeSiglipClient({client,getScope,isRecovery=()=>false,rankHome,newId=()=>crypto.randomUUID(),stats={completed:0,fallback:0,lastReason:null}}){

@@ -34,12 +34,23 @@ function defaultOcrCapacity() {
   } catch { return 0; }
 }
 
+// vf-custom:siglip-prefetch-pipeline-v1 (2026-11-28): buffer-guarded GPU prefetch headroom so VPS
+// pre-fetches & encodes the next batches in the background while Home GPU runs full concurrency,
+// automatically throttling extra prefetch to 0 above 72% buffer utilization (and failing closed when
+// buffer stats are unavailable) so Home SigLIP buffer budget never exhausts.
+const DEFAULT_PREFETCH_RATIO=0.72;
+function defaultGetBuffers() {
+  try { return globalThis.__vfHomeSiglipBuffers?.stats?.()||null; }
+  catch { return null; }
+}
+
 // Allow two full 25-request recovery waves without occupying new Home places.
-// Total contexts stay capped at 75 (+ independent Home CPU OCR slots); native permits remain six, server cap unchanged.
+// Total contexts stay capped at gpuCap + prefetch + ocrCap + 50; native permits remain six, server cap unchanged.
 const RECOVERY_HEADROOM=50;
 function install(queue,{getState,getCapacity,claim,scopes,isAborted=()=>false,newNonce=randomUUID,
-  getOcrCapacity=defaultOcrCapacity,markExistingCandidatesAsOcr=false}) {
-  if(queue.__vfRecoveryHeadroom?.version===4)return queue;
+  getOcrCapacity=defaultOcrCapacity,getBuffers=defaultGetBuffers,prefetchRatio=DEFAULT_PREFETCH_RATIO,
+  markExistingCandidatesAsOcr=false}) {
+  if(queue.__vfRecoveryHeadroom?.version===5)return queue;
   if(!(scopes instanceof Map))throw Error('SigLIP scope registry required');
   const previous=queue.__vfRecoveryHeadroom||null;
   const originalDrain=queue.drain,originalStats=queue.stats;
@@ -49,6 +60,14 @@ function install(queue,{getState,getCapacity,claim,scopes,isAborted=()=>false,ne
   const ocrCapacity=()=>{
     try { const n=Number(getOcrCapacity()); return Number.isSafeInteger(n)&&n>=1?Math.min(16,n):0; }
     catch { return 0; }
+  };
+  const prefetchAllowance=gpuCap=>{
+    if(gpuCap<=0)return 0;
+    let buf=null;
+    try { buf=typeof getBuffers==='function'?getBuffers():null; } catch { return 0; }
+    if(!buf||!(buf.maxBytes>0))return 0;
+    if((Number(buf.reservedBytes)||0)>=buf.maxBytes*prefetchRatio)return 0;
+    return Math.min(8,Math.max(4,Math.ceil(gpuCap/2)));
   };
   const isOcrWaiter=w=>w?.__vfOcrCandidate===true;
   const isOcrScope=s=>s?.ocr===true;
@@ -78,13 +97,21 @@ function install(queue,{getState,getCapacity,claim,scopes,isAborted=()=>false,ne
     try {
       const gpuCap=capacity();
       const ocrCap=ocrCapacity();
-      const maxScopes=gpuCap+ocrCap+RECOVERY_HEADROOM;
-      while(gpuScopes().length<gpuCap&&scopes.size<maxScopes) {
+      let prefetch=prefetchAllowance(gpuCap);
+      let maxScopes=gpuCap+prefetch+ocrCap+RECOVERY_HEADROOM;
+      while(scopes.size<maxScopes) {
+        const gpu=gpuScopes();
+        if(gpu.length>=gpuCap+prefetch)break;
+        const submittedCount=gpu.filter(s=>s.pcSubmitted).length;
+        const preparingCount=gpu.length-submittedCount;
+        if(gpu.length>=gpuCap&&preparingCount>=prefetch+Math.max(0,gpuCap-submittedCount))break;
         const w=getState().waiters.filter(eligibleGpu)
           .filter(w=>w.homeKind!=='siglip-home-candidate'||gpuCandidates()<candidateCap())
           .sort(byPriority)[0];
         if(!w)break;
         admit(w,false);
+        prefetch=prefetchAllowance(gpuCap);
+        maxScopes=gpuCap+prefetch+ocrCap+RECOVERY_HEADROOM;
       }
       while(ocrScopes().length<ocrCap&&scopes.size<maxScopes) {
         const w=getState().waiters.filter(eligibleOcr).sort(byPriority)[0];
@@ -94,15 +121,18 @@ function install(queue,{getState,getCapacity,claim,scopes,isAborted=()=>false,ne
     } finally {draining=false;}
   };
   const stats=function(){
-    const value=originalStats.call(this),gpu=gpuScopes(),ocr=ocrScopes(),ocrCap=ocrCapacity();
+    const value=originalStats.call(this),gpu=gpuScopes(),ocr=ocrScopes(),gpuCap=capacity(),ocrCap=ocrCapacity();
+    const prefetch=prefetchAllowance(gpuCap);
     const waiters=getState().waiters||[];
+    const submitted=gpu.filter(s=>s.pcSubmitted).length;
     return {...value,admitted:(Number(value.admitted)||0)+admitted,homeActive:gpu.length,
       ocrActive:ocr.length,ocrCapacity:ocrCap,
       gpuQueued:waiters.filter(eligibleGpu).length,ocrQueued:waiters.filter(eligibleOcr).length,
-      candidateActive:gpuCandidates(),preparing:gpu.filter(s=>!s.pcSubmitted).length,
-      recoveryHeadroom:RECOVERY_HEADROOM,totalCapacity:capacity()+ocrCap+RECOVERY_HEADROOM,candidateCap:candidateCap()};
+      candidateActive:gpuCandidates(),preparing:gpu.length-submitted,submitted,
+      prefetchCap:prefetch,prefetchActive:Math.max(0,gpu.length-gpuCap),
+      recoveryHeadroom:RECOVERY_HEADROOM,totalCapacity:gpuCap+prefetch+ocrCap+RECOVERY_HEADROOM,candidateCap:candidateCap()};
   };
-  const handle={version:4,originalDrain,originalStats,previous,restore(){
+  const handle={version:5,originalDrain,originalStats,previous,restore(){
     if(queue.drain!==drain||queue.stats!==stats)throw Error('SigLIP headroom ownership changed');
     queue.drain=originalDrain;queue.stats=originalStats;
     if(previous)queue.__vfRecoveryHeadroom=previous;else delete queue.__vfRecoveryHeadroom;
@@ -112,4 +142,4 @@ function install(queue,{getState,getCapacity,claim,scopes,isAborted=()=>false,ne
   queue.__vfRecoveryHeadroom=handle;
   return queue;
 }
-module.exports={RECOVERY_HEADROOM,install,createCandidateCap,defaultOcrCapacity};
+module.exports={RECOVERY_HEADROOM,DEFAULT_PREFETCH_RATIO,install,createCandidateCap,defaultOcrCapacity,defaultGetBuffers};
