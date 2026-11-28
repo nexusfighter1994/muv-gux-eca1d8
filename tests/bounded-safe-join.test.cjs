@@ -75,4 +75,49 @@ if (fs.existsSync(modulePath)) {
     await assert.rejects(createSafeJoin({ probe, run: f.run, validateCopy: () => ({ ok: false }) })({ chunkPaths: f.paths, targetPath: f.target }), /frame/i);
     assert.equal(fs.readFileSync(f.target, 'utf8'), 'keep-until-success');
   });
+
+  // 24.11.: one pod chunk (H.264 Main) among High chunks re-encoded all 195 chunks; now only the odd one is re-encoded.
+  const allHigh = inputs => ({ ok: inputs.every(i => i.streams[0].profile === 'High'), reason: 'fixture' });
+  test('one Main chunk among High: only that chunk is re-encoded, then the copy join is verified', async t => {
+    const f = fixture(t, 20);
+    f.infos.get(f.paths[4]).streams[0].profile = 'Main';
+    const events = [];
+    const result = await createSafeJoin({ probe: f.probe, run: f.run, validateCopy: allHigh })({ chunkPaths: f.paths, targetPath: f.target, emit: e => events.push(e) });
+    assert.equal(result.method, 'copy-verified-conformed');
+    assert.equal(result.conformedChunks, 1);
+    assert.equal(f.calls.length, 2, 'one conform + one copy, no per-chunk normalization');
+    const conform = f.calls[0];
+    assert.ok(conform.at(-1).endsWith('conformed-4.mp4'));
+    assert.equal(conform[conform.indexOf('-profile:v') + 1], 'high');
+    assert.equal(conform[conform.indexOf('-c:a') + 1], 'copy');
+    assert.equal(conform[conform.indexOf('-video_track_timescale') + 1], '12288');
+    assert.equal(conform[conform.indexOf('-fps_mode') + 1], 'passthrough');
+    assert.ok(f.calls[1].includes('concat'));
+    assert.ok(events.some(e => /1 of 20 chunk\(s\) differ from the others \(profile\)/.test(e.message)));
+    assert.equal(fs.readFileSync(f.target, 'utf8'), 'rendered');
+  });
+  test('a re-encoded chunk with a different frame count falls back to the full normalization', async t => {
+    const f = fixture(t, 6);
+    f.infos.get(f.paths[2]).streams[0].profile = 'Main';
+    const probe = async args => {
+      const result = await f.probe(args), info = JSON.parse(result.stdout);
+      if (args.at(-1).endsWith('conformed-2.mp4')) info.streams[0].nb_frames = '23';
+      return { ...result, stdout: JSON.stringify(info) };
+    };
+    const result = await createSafeJoin({ probe, run: f.run, validateCopy: allHigh })({ chunkPaths: f.paths, targetPath: f.target });
+    assert.equal(result.method, 'bounded-reencode');
+    assert.equal(f.calls.filter(a => a.at(-1).endsWith('.mov')).length, 6);
+  });
+  test('no clear majority or nothing different: no partial re-encode', async t => {
+    const f = fixture(t, 4);
+    f.infos.get(f.paths[0]).streams[0].profile = 'Main';
+    f.infos.get(f.paths[1]).streams[0].profile = 'Main';
+    const result = await createSafeJoin({ probe: f.probe, run: f.run, validateCopy: allHigh })({ chunkPaths: f.paths, targetPath: f.target });
+    assert.equal(result.method, 'bounded-reencode');
+    assert.ok(!f.calls.some(a => a.at(-1).includes('conformed-')));
+    const g = fixture(t, 4);
+    const same = await createSafeJoin({ probe: g.probe, run: g.run, validateCopy: allHigh })({ chunkPaths: g.paths, targetPath: g.target });
+    assert.equal(same.method, 'copy-verified');
+    assert.equal(g.calls.length, 1);
+  });
 }

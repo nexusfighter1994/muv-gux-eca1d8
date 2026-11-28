@@ -42,7 +42,7 @@ def callbacks(siglip_text):
     found = {}
     for line in siglip_text.split('\n'):
         s = line.strip()
-        if not (s.startswith("'()=>(s.embedAndRank||I9)(") and s.endswith("',")):
+        if not ((s.startswith("'()=>(a.embedAndRank||DG)(") or s.startswith('"()=>(a.embedAndRank||DG)(')) and (s.endswith("',") or s.endswith('",'))):
             continue
         body = s[1:-2]
         if body.endswith('deadlineTs:Date.now()+3e4})'):

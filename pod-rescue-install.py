@@ -25,12 +25,12 @@ def names(text):
         'poolOn': _one(r'function ([\w$]+)\(e,t=[\w$]+\(\)\)\{return t\?\.gpuFfmpegEnabled\?t\.workloads\?\.\[e\]!==!1:!1\}', text, 'workload on'),
         'settings': _one(r'function ([\w$]+)\(\)\{let\{ffmpegImage:e,\.\.\.t\}=[\w$]+\(\)\.runpod\|\|\{\};', text, 'runpod settings'),
         'readyPods': _one(r'function ([\w$]+)\(\)\{return [\w$]+\.pods\.filter\(e=>e\.state==="ready"\)\}', text, 'ready pods'),
-        'podUsable': _one(r'function ([\w$]+)\(e,t=[\w$]+\(\)\)\{return e\.image===[\w$]+\(\)&&e\.costPerHr<=', text, 'usable pod'),
+        'podUsable': _one(r'function ([\w$]+)\(e,t=[\w$]+\(\)\)\{return(?:![\w$]+\(e,t\)&&)?e\.image===[\w$]+\(\)&&e\.costPerHr<=', text, 'usable pod'),
         'slots': _one(r'function ([\w$]+)\(e\)\{let t=Number\(e\?\.vramGb\),r=Number\.isFinite\(t\)&&t>0,n=Math\.floor\(Number\(e\?\.targetSlots\)\)', text, 'effective slots'),
         'pool': _one(r'([\w$]+)=\{pods:\[\],waiters:\[\],spinups:new Set,activeJobs:new Set', text, 'pool state'),
         'api': _one(r'([\w$]+)=\{acquire:[\w$]+,registerJob:', text, 'pool api'),
         'lane': _one(r'function ([\w$]+)\(([\w$]+)\)\{let ([\w$]+)=[\w$]+\.get\(\2\);return \3\|\|\(\3=\{activeTotal:0,activeByJob:new Map', text, 'lane state')[0],
-        'scheduler': _one(r'if\(([\w$]+)\.isJobAborted\(e\)\)\{let l=new Error\("Render job stopped"\)', text, 'scheduler'),
+        'scheduler': _one(r'if\(([\w$]+)\.isJobAborted\(e\)\)\{let [\w$]+=new Error\("Render job stopped"\)', text, 'scheduler'),
     }
 
 

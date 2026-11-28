@@ -186,6 +186,13 @@ def fflow():
     except Exception as error:
         note('fflow.fxEncodeWait', False, str(error))
 
+    # FX transition temporary windows.mp4 encoder: ultrafast, no +faststart (fxtransitions-ultrafast-install.py).
+    text, crlf = read(runner)
+    patched = runpy.run_path(str(HERE / 'fxtransitions-ultrafast-install.py'))['patch_runner'](text)
+    if patched != text:
+        write(runner, patched, crlf)
+    print('[vf-custom] fflow.fxWindowUltrafast: ok')
+
     # FX transition job budget under CPU load (fx-budget-install.py).
     service = CORE / 'fxtransitions' / 'service.py'
     try:
@@ -226,8 +233,16 @@ def fflow():
     if MARK in text:
         note('fflow.sceneOffload', True)
         return
-    pattern = re.compile(r'^(?P<i>[ ]+)metadata, shots = await asyncio\.to_thread\(\n(?P=i)    detect_video_scenes,\n(?P<body>(?:(?P=i)    .*\n)+?)(?P=i)\)\n', re.M)
+    pattern = re.compile(
+        r'^(?P<i>[ ]+)scene_task = asyncio\.create_task\(asyncio\.to_thread\(\n'
+        r'(?P=i)    detect_video_scenes,\n(?P<body>(?:(?P=i)    .*\n)+?)(?P=i)\)\)\n'
+        r'(?P=i)try:\n(?P=i)    metadata, shots = await asyncio\.shield\(scene_task\)\n'
+        r'(?P=i)finally:\n(?:(?P=i)    .*\n)+?'
+        r'(?P=i)    await asyncio\.gather\(scene_task, return_exceptions=True\)\n', re.M)
     matches = list(pattern.finditer(text))
+    if not matches:
+        pattern = re.compile(r'^(?P<i>[ ]+)metadata, shots = await asyncio\.to_thread\(\n(?P=i)    detect_video_scenes,\n(?P<body>(?:(?P=i)    .*\n)+?)(?P=i)\)\n', re.M)
+        matches = list(pattern.finditer(text))
     if len(matches) != 1:
         note('fflow.sceneOffload', False, f'{len(matches)} scene detection call sites')
         return
@@ -314,7 +329,7 @@ def stream_compat(text):
         return text
     fingerprints = {
         'concat': r'async function ([\w$]+)\(\{localPaths:[\w$]+,targetPath:[\w$]+,run:[\w$]+=([\w$]+),retryWithReencode:[\w$]+=!1\}\)',
-        'dispatch': r'async function ([\w$]+)\(\{jobId:[\w$]+,localPaths:[\w$]+,targetPath:[\w$]+,deps:[\w$]+\}\)',
+        'dispatch': r'async function ([\w$]+)\(\{jobId:[\w$]+,localPaths:[\w$]+,targetPath:[\w$]+,deps:[\w$]+(?:,[^}]+)?\}\)',
         'safe': r'async function ([\w$]+)\(\{chunkPaths:[\w$]+,targetPath:[\w$]+,signal:[\w$]+,run:[\w$]+=([\w$]+),emit:[\w$]+=\(\)=>\{\}\}\)',
         'probe': r'async function ([\w$]+)\([\w$]+,[\w$]+=\{\}\)\{let\{stdout:[\w$]+,stderr:[\w$]+\}=await [\w$]+\("ffprobe"',
     }
@@ -375,13 +390,13 @@ def thumbnail_openlux(text):
     start = text.find('async function ' + str(cli) + '(')
     end = text.find('async function ', start + len('async function '))
     cli_body = text[start:end]
-    credential = re.search(r'let [\w$]+=([\w$]+)\("cliProxy",\{pipelineId:"thumbnails"\}\)', text)
+    credential = re.search(r'let [\w$]+=([\w$]+)\((?:"cliProxy"|[\w$]+),\{pipelineId:"thumbnails"\}\)', text)
     crop = re.search(r'let [\w$]+=await ([\w$]+)\([\w$]+\);return [\w$]+\(\{step:"thumbnails"', cli_body)
     suffix = re.search(r'prompt:`\$\{[\w$]+\}\$\{([\w$]+)\}`', cli_body)
     sensitive = re.search(r'\?\.noRetry===!0\|\|([\w$]+)\(', cli_body)
     start_generate = text.find('async function ' + str(generate) + '(')
     end_generate = text.find('async function ', start_generate + len('async function '))
-    control = re.search(r'if\(([\w$]+)\([\w$]+,\{jobId:[\w$]+,scheduler:([\w$]+)\}\)\)throw', text[start_generate:end_generate])
+    control = re.search(r'if\((?:[\w$]+\?\.noFallback\|\|)?([\w$]+)\([\w$]+,\{jobId:[\w$]+,scheduler:([\w$]+)\}\)\)throw', text[start_generate:end_generate])
     if not all([cli, generate, provider, credential, crop, suffix, control, sensitive]):
         note('node.thumbnailOpenlux', False, 'thumbnail/provider fingerprints missing')
         return text
@@ -440,7 +455,7 @@ def map_admission(text):
     if marker in text:
         note('node.mapAdmission', True)
         return text
-    check = re.search(r'function ([\w$]+)\(([\w$]+),([\w$]+),([\w$]+),([\w$]+)=\2,([\w$]+)=[\w$]+\(\3\)\)\{let ([\w$]+)=([\w$]+)\(\2\),', text)
+    check = re.search(r'function ([\w$]+)\(([\w$]+),([\w$]+),([\w$]+),([\w$]+)=\2,([\w$]+)=[\w$]+\(\3\)(?:,[\w$]+=!1)?\)\{let ([\w$]+)=([\w$]+)\(\2\),', text)
     queue = re.search(r'function [\w$]+\(\)\{if\(([\w$]+)\|\|([\w$]+)\.length===0\)return;let [\w$]+=[\w$]+==null\?0:\2\.findIndex', text)
     chooser = re.search(r'function ([\w$]+)\(([\w$]+),([\w$]+),([\w$]+),([\w$]+)\)\{let [\w$]+=null;for\(let [\w$]+ of \3\.waiters\)', text)
     if not check or not queue or not chooser or '"reservation"' not in text[check.start():check.start() + 750]:
@@ -461,7 +476,7 @@ def ffmpeg_admission(text):
         note('node.ffmpegAdmission', True)
         return text
     check = re.search(
-        r'function ([\w$]+)\(([\w$]+),([\w$]+),([\w$]+),([\w$]+)=\2,([\w$]+)=([\w$]+)\(\3\)\)\{let ([\w$]+)=([\w$]+)\(\2\),',
+        r'function ([\w$]+)\(([\w$]+),([\w$]+),([\w$]+),([\w$]+)=\2,([\w$]+)=([\w$]+)\(\3\)(?:,[\w$]+=!1)?\)\{let ([\w$]+)=([\w$]+)\(\2\),',
         text,
     )
     if not check or '"reservation"' not in text[check.start():check.start() + 750]:
@@ -558,6 +573,9 @@ def node():
         if 'node.podOverflow' not in previous['report']:
             runpy.run_path(str(HERE / 'pod-overflow-install.py'))['patch_node'](text)
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.podOverflow': 'ok'}}
+        if 'node.thumbnailGuard' not in previous['report']:
+            runpy.run_path(str(HERE / 'thumbnail-guard-install.py'))['patch_node'](text)
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.thumbnailGuard': 'ok'}}
         if 'node.authRetry' not in previous['report']:
             runpy.run_path(str(HERE / 'auth-retry-install.py'))['patch_node'](text)
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.authRetry': 'ok'}}
@@ -636,6 +654,8 @@ def node():
         note('node.oversizeChunk', True)
         text = runpy.run_path(str(HERE / 'pod-overflow-install.py'))['patch_node'](text)
         note('node.podOverflow', True)
+        text = runpy.run_path(str(HERE / 'thumbnail-guard-install.py'))['patch_node'](text)
+        note('node.thumbnailGuard', True)
         write(bundle, text, crlf)
         note('node.bundle', True, 'already patched')
         (target / 'hooks-build.json').write_text(json.dumps({
@@ -643,7 +663,7 @@ def node():
         }, indent=1))
         return
     found = {}
-    m = re.search(r'function ([\w$]+)\(([\w$]+),([\w$]+)=([\w$]+)\(\)\)\{return \2==="gpuFfmpeg"\?', text) \
+    m = re.search(r'function ([\w$]+)\(([\w$]+),([\w$]+)=([\w$]+)\(\)\)\{(?:if\(\2==="animationSegment"\)\{[^}]+\})?return \2==="gpuFfmpeg"\?', text) \
         or re.search(r'function ([\w$]+)\(([\w$]+),([\w$]+)=([\w$]+)\(\)\)\{return \2==="search"\?', text)
     if m:
         found['lane'], found['limits'] = m.group(1), m.group(4)
@@ -730,13 +750,20 @@ def node():
         window = text[max(0, m.start() - 3000):m.start()]
         pipes = re.findall(r'([\w$]+)==="vision"&&\(' + re.escape(chain) + r'=' + re.escape(chain) + r'\.filter\(', window)
         pipe = pipes[-1] if pipes else 'void 0'
-        text = text[:m.end()] + f'{w}||({chain}=__vfCustom.surplusFirst({chain},{route},{vid},{pipe})),' + text[m.end():]
+        # 24.11.: the pinned (fast-mode effort cap) branch skipped surplusFirst -> no DeepSeek 1017 / key 3-5 legs.
+        pinned = m.group(0)
+        pin_call = re.compile(re.escape(w) + r'&&\(' + re.escape(chain) + r'=([\w$]+)\(' + re.escape(chain) + ',' + re.escape(w) + r'\)\)')
+        pinned = pin_call.sub(lambda p: f'{w}&&({chain}=__vfCustom.surplusKeyRound?__vfCustom.surplusKeyRound({p.group(1)}({chain},{w})):{p.group(1)}({chain},{w}))', pinned, count=1)
+        # 25.11.: the fast-mode effort cap itself may be lifted by a knob (custom.mjs raiseEffortCap).
+        cap_call = re.compile(r'^let ' + re.escape(w) + r'=([\w$]+)\((' + re.escape(route) + r'\|\|[\w$]+)\);')
+        pinned = cap_call.sub(lambda p: f'let {w}=__vfCustom.raiseEffortCap?__vfCustom.raiseEffortCap({p.group(1)}({p.group(2)})):{p.group(1)}({p.group(2)});', pinned, count=1)
+        text = text[:m.start()] + pinned + f'{w}||({chain}=__vfCustom.surplusFirst({chain},{route},{vid},{pipe})),' + text[m.end():]
         note('node.surplusFirst', True)
     else:
         note('node.surplusFirst', False, f'chain pin point not found ({len(hits)} hits, video={vid})')
 
     # Surplus market check (shared cached promise in front of every Surplus call): hard time limit.
-    m = re.search(r'async function ([\w$]+)\(\{model:([\w$]+)=[\w$]+,fetchImpl:[\w$]+=[\w$]+\(\),now:[\w$]+=Date\.now\(\),timeoutMs:[\w$]+=[\w$]+\}=\{\}\)\{let ([\w$]+)=([\w$]+)\.get\(\2\);if\(\3\?\.promise\)return \3\.promise;', text)
+    m = re.search(r'async function ([\w$]+)\(\{model:([\w$]+)=[\w$]+,fetchImpl:[\w$]+=[\w$]+\(\),now:[\w$]+=Date\.now\(\),timeoutMs:[\w$]+=[\w$]+(?:,signal:[\w$]+=null)?\}=\{\}\)\{(?:if\([\w$]+\?\.aborted\)throw [\w$]+\([\w$]+\);)?let ([\w$]+)=([\w$]+)\.get\(\2\);if\(\3\?\.promise\)return (?:[\w$]+\(\3\.promise,[\w$]+\)|\3\.promise);', text)
     if m:
         found['marketCheck'], found['marketCache'] = m.group(1), m.group(4)
     # Chunk composition entry (stages inputs, submits /v1/render, polls): re-stage when an input vanished.
@@ -872,6 +899,9 @@ def node():
     note('node.oversizeChunk', True)
     text = runpy.run_path(str(HERE / 'pod-overflow-install.py'))['patch_node'](text)
     note('node.podOverflow', True)
+    text = runpy.run_path(str(HERE / 'thumbnail-guard-install.py'))['patch_node'](text)
+    note('node.thumbnailGuard', True)
+    text, _rp_state = runpy.run_path(str(HERE / 'restart-pack-install.py'))['patch_bundle'](text, (target / 'home-siglip.mjs').read_text(encoding='utf-8'))
     write(bundle, text, crlf)
     (target / 'hooks-build.json').write_text(json.dumps({'fingerprints': {**found, 'app': app, 'owner': owner, 'db': db}, 'report': report}, indent=1))
 
@@ -903,7 +933,7 @@ def ui():
     source, main_crlf = read(main)
     source = runpy.run_path(str(HERE / 'openai-images-install.py'))['patch_ui'](source)
     write(main, source, main_crlf)
-    html = re.sub(r'(' + re.escape(scripts[0]) + r')(?:\?[^\"]*)?"', r'\1?v=openai-images-20261103"', html)
+    html = re.sub(r'(' + re.escape(scripts[0]) + r')(?:\?[^\"]*)?"', r'\1?v=openai-images-20261128"', html)
     write(PUBLIC / 'index.html', html, False)
     note('ui.openaiImages', True)
     for f in (HERE / 'ui').iterdir():
@@ -945,6 +975,9 @@ if __name__ == '__main__':
     geomap_isolation()
     fflow()
     report.update(runpy.run_path(str(HERE / 'python-memory-install.py'))['install']())
+    _search_db = Path(os.environ.get('VF_SEARCH_DB', '/app/engines/search/app/database.py'))
+    runpy.run_path(str(HERE / 'search-db-lock-install.py'))['install'](_search_db)
+    print('[vf-custom] search.dbLockSerialize: ok')
     node()
     ui()
     subprocess.run(['node', str(HERE / 'eta-display' / 'installer.cjs'), str(DIST / 'index.mjs')], check=True)
@@ -958,8 +991,8 @@ if __name__ == '__main__':
     subprocess.run(['node', str(HERE / 'remotion-heading' / 'installer.cjs'),
                     '--root', str(DIST.parent.parent), '--apply', '--prebundle'], check=True)
     _route_install.patch_library(FRAMESHIFT_LIB)
-    checks = [['node', '--check', str(FRAMESHIFT_LIB / name)] for name in _route_install.LIBRARY] + [['node', '--check', str(DIST / 'index.mjs')]] + [['node', '--check', str(p)] for p in (DIST / 'vf-custom').glob('*.mjs')] \
-        + [[sys.executable, '-m', 'py_compile', str(CORE / 'ffmpeg.py'), str(ROUTES), str(CORE / 'pc_ffmpeg_hook.py'), str(CORE / 'pc_scene_hook.py'), str(CORE / 'pc_ffmpeg_protocol.py'), str(CORE / 'pc_transfer_limits.py'), str(CORE / 'ffmpeg_duration_timeout.py')]]
+    checks = [['node', '--check', str(FRAMESHIFT_LIB / name)] for name in _route_install.LIBRARY] + [['node', '--check', str(DIST / 'index.mjs')]] + [['node', '--check', str(p)] for p in (DIST / 'vf-custom').glob('*.mjs')] + [['node', '--check', str(p)] for p in (DIST / 'vf-custom').glob('*.cjs')] \
+        + [[sys.executable, '-m', 'py_compile', str(CORE / 'ffmpeg.py'), str(ROUTES), str(CORE / 'pc_ffmpeg_hook.py'), str(CORE / 'pc_scene_hook.py'), str(CORE / 'pc_ffmpeg_protocol.py'), str(CORE / 'pc_transfer_limits.py'), str(CORE / 'ffmpeg_duration_timeout.py'), str(CORE / 'fxtransitions' / 'runner.py'), str(_search_db)]]
     for check in checks:
         subprocess.run(check, check=True)
     (DIST / 'vf-custom' / 'hooks-build.json').write_text(json.dumps({**json.loads((DIST / 'vf-custom' / 'hooks-build.json').read_text()), 'report': report}, indent=1))

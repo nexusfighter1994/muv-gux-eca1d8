@@ -1,15 +1,21 @@
 const POLICY='nvenc-high-qp14-v1';
+const THREAD_CAP=/^(?:[1-9]|[1-5][0-9]|6[0-4])$/;
 
 export function mediaRequestFromCommand({command,timeoutMs=120000},classify){
   if(!Array.isArray(command)||!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>600000)return null;
   const args=command.slice(1),prefix=['-y','-hide_banner','-loglevel','error'];
   if(!prefix.every((v,i)=>args[i]===v))return null;
   args.splice(0,prefix.length);
-  if(args[0]==='-threads'){
-    if(!['-threads','-filter_threads','-filter_complex_threads'].every((v,i)=>
-      args[i*2]===v&&/^(?:[1-9]|1[0-6])$/.test(args[i*2+1])))return null;
-    args.splice(0,6);
+  const cleaned=[];
+  for(let i=0;i<args.length;i++){
+    const tok=args[i];
+    if((tok==='-threads'||tok==='-filter_threads'||tok==='-filter_complex_threads')
+        &&i+1<args.length&&THREAD_CAP.test(String(args[i+1]))){
+      i++;continue;
+    }
+    cleaned.push(tok);
   }
+  args.splice(0,args.length,...cleaned);
   return classify(args)?{argv:args,options:{timeoutMs}}:null;
 }
 
@@ -23,7 +29,7 @@ export function wrapHomeMediaExec(original,{getContext,getBinary,qualify,runCli,
     const abort=()=>{if(options.signal?.aborted)throw options.signal.reason||Object.assign(Error('Cancelled'),{name:'AbortError'});};
     abort();
     let request=null;
-    try{request=qualify({command:[binary,...args],timeoutMs:options.timeoutMs||120000});}catch{}
+    try{request=qualify({command:[binary,...args],timeoutMs:options.timeoutMs||360000});}catch{}
     if(request){
       stats.attempted++;
       try{

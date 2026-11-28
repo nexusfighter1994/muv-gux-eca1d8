@@ -1,6 +1,12 @@
-// Exact 2026-10-18 native callbacks. Opaque overlay wrappers also serve probes;
+// Exact 2026-10-18 / 2026-11-27 native callbacks. Opaque overlay wrappers also serve probes;
 // these are admission candidates only: argv MUST qualify before any offload.
+// Note: 2026.11.27 renderChunkLayers `()=>i(C,{signal:p,gpuEncode:T})` (chunk-layers-*.mp4)
+// is excluded here because home-gpu-cuts.cjs offloads ALL chunk-layers recipes (blur-overlay,
+// multi-layer, freeze, grade) directly at spawn via pc_node_media_cli.py; tagging it here
+// caused ~97% qualify()===null fallbacks and double-slot contention in home-queue + runRecovery.
 const CALLBACKS = new Map([
+  ["()=>x(M,{...B,signal:c})", 'composite-overlay'],
+  ["()=>Je([\"-y\",\"-i\",q,\"-filter:v\",\"hflip\",\"-c:v\",\"libx264\",\"-preset\",\"fast\",\"-crf\",\"18\",\"-an\",Y])", 'video-mirror'],
   ['()=>x($,{...L,signal:c})', 'composite-overlay'],
   ['()=>i(T,{signal:p})', 'composite-overlay'],
   ['()=>Ke(["-y","-i",U,"-filter:v","hflip","-c:v","libx264","-preset","fast","-crf","18","-an",W])', 'video-mirror'],

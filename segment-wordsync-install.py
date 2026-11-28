@@ -19,7 +19,7 @@ def patch_node(text):
             raise RuntimeError('Required segment wordSync hook duplicated')
         return text
     writers = re.findall(r'provider_outputs_json:JSON\.stringify\(\{plannedType:([\w$]+)\.plannedType\|\|([\w$]+)\.type,', text)
-    checks = re.findall(r'\|\|([\w$]+)\.wordSyncVersion===([\w$]+)\),[\w$]+=\1\.smartOverlay\|\|null', text)
+    checks = re.findall(r'\|\|([\w$]+)\.wordSyncVersion===([\w$]+(?:\([^)]*\))?)\),[\w$]+=\1\.smartOverlay\|\|null', text)
     if len(writers) != 1 or len(checks) != 1 or writers[0][0] != checks[0][0]:
         raise RuntimeError('Required segment wordSync fingerprint missing or ambiguous')
     result, row = writers[0]

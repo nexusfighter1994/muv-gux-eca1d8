@@ -38,3 +38,41 @@ test('an aborted request rejects with the abort reason',async()=>{
   controller.abort(Error('cancelled'));
   await assert.rejects(run,/cancelled/);
 });
+
+test('local candidates bypass a completely saturated WAN semaphore and stay bounded by MAX_LOCAL_ACTIVE', async () => {
+  const { MAX_LOCAL_ACTIVE } = require(path.join(__dirname, '../node/image-preparer.cjs'));
+  const prepare = createImagePreparer();
+  const wanAbort = new AbortController();
+  let wanStarted = 0;
+  let releaseWan;
+  const wanBlocker = new Promise(r => { releaseWan = r; });
+  // Saturate WAN semaphore (readLimit=2 -> cap=4) with 4 hung external fetches
+  const wanRun = prepare({
+    candidates: candidates(4),
+    signal: wanAbort.signal,
+    readLimit: () => 2,
+    isLocal: () => false,
+    fetchImage: async c => { wanStarted++; await wanBlocker; return c; },
+  });
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(wanStarted, 4, 'all 4 WAN slots saturated');
+
+  // Now run 6 concurrent batches of 8 local candidates (48 total) while WAN is 100% blocked!
+  const localStats = { active: 0, max: 0 };
+  const localSignal = new AbortController().signal;
+  const localResults = await Promise.all(
+    Array.from({ length: 6 }, () => prepare({
+      candidates: candidates(10),
+      signal: localSignal,
+      readLimit: () => 2,
+      isLocal: () => true,
+      fetchImage: slowFetcher(localStats, 15),
+    }))
+  );
+  assert.equal(localResults.length, 6);
+  assert.ok(localStats.max > 4, 'local reads bypassed the 4-slot WAN semaphore');
+  assert.ok(localStats.max <= MAX_LOCAL_ACTIVE, `local concurrency ${localStats.max} <= ${MAX_LOCAL_ACTIVE}`);
+  assert.equal(prepare.stats().localBypassed, 60);
+  releaseWan();
+  await wanRun;
+});

@@ -12,12 +12,12 @@ MAX_BUDGET_S=360
 # the lane so Motion (motionSlots=4) keeps its Home slots: its server fallback costs minutes of
 # Chromium, a server scene ~18 s. A slot frees every ~10-20 s; a 150 s wait held Home dispatch
 # scopes (39 of 40) while the Home encoders idled, so the wait stays short.
-GRAPHICS_WAIT_S=60  # owner 2026-11-05: no fallbacks; wait for a Home graphics slot (budget is ~340 s)
+GRAPHICS_WAIT_S=45  # 2026-11-28 K-sprint: 15->45s (motionSlots=2, candidateCap=16, home-scenes keeps candidate=true; 15s wait caused 68 timed-out home_graphics_full fallbacks/h) | was: 15
 # Home /health took up to 3.5 s under load; 5 s plus tunnel latency failed 22 scenes in 30 min (22:10Z).
 HEALTH_TIMEOUT_S=15
 RENDER_RESERVE_S=120
 BUSY_ANSWER_S=20  # a Home lease/slot miss answers 503 within seconds; a slower 503 means the render ran and failed
-SCENE_SLOTS=10  # 2026-11-06 01:55 step-up 8 -> 10: flock full (20/78 home_graphics_full) while Home graphics 5/14, PC CPU 48 %, GPU 76 %
+SCENE_SLOTS=8  # 2026-11-28 K-sprint: 6->8 (motionSlots=2 leaves Home graphics ~7/14 busy; 6 flock slots caused 91 home_graphics_full/h) | was: 6
 TIMING={}
 
 def graphics_full(health):
@@ -72,7 +72,7 @@ def slot_free(health,lane_health,lock=True):
 # ~19 waited up to 60 s for a graphics slot, so 437 trims + 774 normalizes got no scope and Home's
 # encoders idled (2026-11-06 05:25Z). Only SCENE_WAITERS scenes wait at a time; the rest decline at once.
 WAIT_DIR='/data/runtime/home-scene-waiters'
-SCENE_WAITERS=8  # 4 freed the scopes (admissions 6 -> 57/min) but declined 34 of 106 scenes in 150 s; a slot frees every ~3 s
+SCENE_WAITERS=6  # 2026-11-28 K-sprint: 3->6 (candidateCap=16; 3 waiters caused 23 instant waitersFull fallbacks/h) | was: 3
 
 def take_waiter(directory=None):
     directory=directory or WAIT_DIR

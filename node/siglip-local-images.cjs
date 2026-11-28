@@ -3,21 +3,37 @@ const fs=require('node:fs'),path=require('node:path');
 const stats={local:0,bytes:0,http:0};
 const types={'.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp'};
 
+function parseTrustedBase(trusted,enabled=process.env.VIDFORGE_FFLOW_LOCAL_STAGING!=='0'){
+  let base;try{base=new URL(trusted);}catch{}
+  const ok=enabled&&base?.protocol==='http:'&&base.hostname==='127.0.0.1'&&!base.username&&!base.password&&base.pathname==='/'&&!base.search;
+  return ok?base:null;
+}
+
+function isLocalImageUrl(input,{trusted,enabled=process.env.VIDFORGE_FFLOW_LOCAL_STAGING!=='0',method='GET'}={}){
+  const base=trusted instanceof URL?trusted:parseTrustedBase(trusted,enabled);
+  if(!base||String(method||'GET').toUpperCase()!=='GET')return false;
+  try{
+    const target=new URL(input),raw=String(input).split('://')[1]?.split('/').slice(1).join('/');
+    const parts=raw?.split('/');
+    return target.origin===base.origin&&!target.username&&!target.password&&!target.search&&!target.hash&&
+      parts?.[0]==='v1'&&parts[1]==='download'&&['outputs','inputs'].includes(parts[2])&&parts.length>=4&&
+      parts.slice(3).every(p=>/^[a-zA-Z0-9_.-]+$/.test(p)&&p!=='.'&&p!=='..')&&
+      Boolean(types[path.extname(target.pathname).toLowerCase()]);
+  }catch{return false;}
+}
+
 // Only the native, loopback FFlow image store is eligible. Bytes and the
 // caller's streaming transfer/buffer accounting remain unchanged.
 function createLocalImageFetch({trusted,fetcher=fetch,
   mediaDir=process.env.FFLOW_STORAGE_DIR||path.join(process.env.DATA_DIR||'/data','engines','fflow','media'),
   enabled=process.env.VIDFORGE_FFLOW_LOCAL_STAGING!=='0'}={}){
-  let base;try{base=new URL(trusted);}catch{}
-  const local=enabled&&base?.protocol==='http:'&&base.hostname==='127.0.0.1'&&!base.username&&!base.password&&base.pathname==='/'&&!base.search;
-  return async function(input,options={}){
+  const base=parseTrustedBase(trusted,enabled);
+  const fn=async function(input,options={}){
     options.signal?.throwIfAborted();let handle,response;
     try{
-      const target=new URL(input),raw=String(input).split('://')[1]?.split('/').slice(1).join('/');
-      const parts=raw?.split('/');
-      if(local&&String(options.method||'GET').toUpperCase()==='GET'&&target.origin===base.origin&&!target.username&&!target.password&&!target.search&&!target.hash&&
-        parts?.[0]==='v1'&&parts[1]==='download'&&['outputs','inputs'].includes(parts[2])&&parts.length>=4&&
-        parts.slice(3).every(p=>/^[a-zA-Z0-9_.-]+$/.test(p)&&p!=='.'&&p!=='..')&&types[path.extname(target.pathname).toLowerCase()]){
+      if(isLocalImageUrl(input,{trusted:base,enabled,method:options.method})){
+        const target=new URL(input),raw=String(input).split('://')[1]?.split('/').slice(1).join('/');
+        const parts=raw?.split('/');
         const media=await fs.promises.realpath(mediaDir),root=path.join(media,parts[2]);
         if(await fs.promises.realpath(root)!==root)throw Error('Local image root scope');
         const file=path.join(root,...parts.slice(3)),real=await fs.promises.realpath(file);
@@ -51,5 +67,7 @@ function createLocalImageFetch({trusted,fetcher=fetch,
     if(response)return response;
     stats.http++;return fetcher(input,options);
   };
+  fn.isLocalUrl=input=>isLocalImageUrl(input,{trusted:base,enabled});
+  return fn;
 }
-module.exports={createLocalImageFetch,stats};
+module.exports={createLocalImageFetch,isLocalImageUrl,stats};

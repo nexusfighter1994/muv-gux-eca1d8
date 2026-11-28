@@ -19,20 +19,20 @@ def patch_node(text):
         r',snapshot:' + ID + r'\.generationSnapshot\?\?null,recordedCleanupMode:' + ID +
         r'\?\.cleanupMode\?\?null\}\),\{cuts:' + ID + r',keptChunkPauses:' + ID +
         r'\}=' + ID + r'\(\{aligned:(?P<aligned>' + ID + r'),durationSeconds:(?P<duration>' + ID +
-        r'),preserveSourceTiming:(?P=preserve),onFallback:')
+        r'),preserveSourceTiming:(?P=preserve),(?:onAdjusted:.{0,400}?,)?onFallback:')
     matches = list(pattern.finditer(text))
     if len(matches) != 1:
         raise RuntimeError('Source timeline call fingerprint missing/ambiguous')
     call = matches[0]
     prefix = text[text.rfind('async function ', 0, call.start()):call.start()]
     header = re.match(r'async function ' + ID + r'\(' + ID + r'\)\{let\{jobId:' + ID + r',priorResults:' + ID +
-                      r',emit:(?P<emit>' + ID + r'),setStageDetail:' + ID + r',checkAbort:(?P<abort>' + ID + r'),nowIso:', prefix)
+                      r',emit:(?P<emit>' + ID + r'),(?:setStageDetail:' + ID + r',)?checkAbort:(?P<abort>' + ID + r'),nowIso:', prefix)
     alignment = re.search(r'let ' + ID + r'=(?P<wordsfn>' + ID + r')\((?P<transcript>' + ID +
                           r')\.words\),' + re.escape(call['aligned']) + r',' + ID + r'=!1;try\{' +
                           re.escape(call['aligned']) + r'=(?P<approx>' + ID + r')\?' + ID +
                           r'\(\{scriptChunks:(?P<chunks>' + ID + r'),durationSeconds:' + re.escape(call['duration']) +
                           r',language:(?P<language>' + ID + r')\}\):', prefix)
-    partition = re.findall(r'function (' + ID + r')\([^)]*\)\{.{0,140}?throw new Error\("partitionSourceTimelineCuts: durationSeconds must be positive"\)', text)
+    partition = re.findall(r'function (' + ID + r')\([^;]{0,120}\)\{.{0,160}?throw new Error\("partitionSourceTimelineCuts: durationSeconds must be positive"\)', text)
     if not header or not alignment or len(partition) != 1:
         raise RuntimeError('TTS alignment/abort/partition fingerprint missing')
     a = call['aligned']

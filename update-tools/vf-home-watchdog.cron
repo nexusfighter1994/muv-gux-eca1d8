@@ -1,0 +1,2 @@
+# 2026-11-23 owner: Home PC power outage expected; keep VidForge running without it. See vf-home-watchdog.py.
+* * * * * root /usr/bin/flock -n /run/vf-home-watchdog.lock /usr/bin/python3 /opt/aufsetzen/claude-watch/vf-home-watchdog.py >> /var/log/vf-home-watchdog.log 2>&1

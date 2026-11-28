@@ -11,7 +11,7 @@ ATTEMPT = '/* vf-custom:surplus-attempt-scope-v1 */'
 
 
 def _attempt_hook(text):
-    calls = re.findall(r'=>([\w$]+)\(\{spec:[\w$]+,messages:[\w$]+,opts:', text)
+    calls = re.findall(r'\(\)=>([\w$]+)\(\{spec:[\w$]+,messages:[\w$]+,opts:', text)
     if len(calls) != 1 or not re.search(r'async function ' + re.escape(calls[0]) + r'\(\{spec:', text):
         raise RuntimeError('LLM attempt function missing or ambiguous')
     name = calls[0]

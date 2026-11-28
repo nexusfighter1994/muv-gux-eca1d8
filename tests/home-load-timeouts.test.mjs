@@ -48,16 +48,23 @@ test('Home ranking survives the old 120s bound but aborts once at 600s and relea
   assert.equal(posts,1);assert.equal(budget.stats().reservedBytes,0);assert.equal(scope.pcSubmitted,false);
 });
 
-test('image reads have 80 seconds and sender health has 120 seconds',async t=>{
+test('external WAN image reads cap at 25s, local loopback keeps 180s, sender health has 120s',async t=>{
   const times=[];
   t.mock.method(AbortSignal,'timeout',ms=>{times.push(ms);return new AbortController().signal;});
   const rank=sender({fetcher:async(url)=>{
     if(url.endsWith('/health'))return Response.json(health);
-    if(url.endsWith('/rank'))return Response.json({status:'completed',results:[{id:'1',score:.25}]});
+    if(url.endsWith('/rank'))return Response.json({status:'completed',results:[{id:'1',score:.25},{id:'2',score:.5}]});
     return new Response(new Uint8Array([1,2,3]),{headers:{'content-type':'image/png'}});
   }});
-  await rank({query:'original',candidates:[{id:'1',image_url:'https://example.test/image.png'}]});
-  assert.deepEqual(times,[120000,120000,180000]);
+  await rank({query:'original',candidates:[
+    {id:'1',image_url:'https://example.test/image.png'},
+    {id:'2',image_url:'http://127.0.0.1:8091/v1/download/outputs/local.png'}
+  ]});
+  assert.equal(times[0],120000);
+  assert.equal(times[1],120000);
+  assert.deepEqual(times.slice(2).sort((a,b)=>a-b),[25000,180000]);
+  assert.equal(timeouts.imageTimeoutMs('https://i.ytimg.com/vi/x/hqdefault.jpg'),25000);
+  assert.equal(timeouts.imageTimeoutMs('http://127.0.0.1:8091/v1/download/outputs/x.jpg'),180000);
 });
 
 test('caller cancellation wins immediately over the enlarged Home deadline',async()=>{

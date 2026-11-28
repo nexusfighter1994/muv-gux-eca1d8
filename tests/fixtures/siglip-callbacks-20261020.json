@@ -1,5 +1,5 @@
 [
-  "()=>k.runSeparate(\"siglip embed/rank\",J4t(),Ne=>M({query:t,...F?{extraQueries:[...Array.isArray(y)?y:[],r].filter(Boolean),negativeQueries:gxe(yWe,E)}:E?.lookAlikes?.length?{negativeQueries:gxe([],E)}:{},shots:ce,deadlineTs:Ne,signal:I}))",
-  "()=>(s.embedAndRank||I9)({query:Ne[0]||b,extraQueries:[...Ne.slice(1),b].filter(Boolean),negativeQueries:gxe(yWe,g),shots:Tn.map(Ra=>({shot_id:Ra.index,start_sec:0,end_sec:0,duration_sec:0,thumbnail_url:Ra.thumbnailUrl})),deadlineTs:Date.now()+3e4})",
-  "()=>(s.embedAndRank||I9)({query:We,extraQueries:[...Le.slice(1),...ht,b].filter(Boolean),negativeQueries:gxe(se?yWe:[],g),shots:Dn,deadlineTs:Date.now()+12e4})"
+  "()=>k.runSeparate(\"siglip embed/rank\",MQt(),Fe=>$({query:t,...G?{extraQueries:[...Array.isArray(y)?y:[],r].filter(Boolean),negativeQueries:NEe(tKe,w)}:w?.lookAlikes?.length?{negativeQueries:NEe([],w)}:{},shots:ie,deadlineTs:Fe,signal:I}))",
+  "()=>(a.embedAndRank||DG)({query:Fe[0]||b,extraQueries:[...Fe.slice(1),b].filter(Boolean),negativeQueries:NEe(tKe,g),shots:ma.map(Pf=>({shot_id:Pf.index,start_sec:0,end_sec:0,duration_sec:0,thumbnail_url:Pf.thumbnailUrl})),deadlineTs:Date.now()+9e4})",
+  "()=>(a.embedAndRank||DG)({query:Ze,extraQueries:[...wt.slice(1),...kt,b].filter(Boolean),negativeQueries:NEe(pe?tKe:[],g),shots:sr,deadlineTs:Date.now()+24e4})"
 ]

@@ -6,6 +6,20 @@
 // binding.render/renderOverlay: licensed job, native scope and live frameshift lease.
 // Server fallbacks run inside `bypass` so a fallback is never offered to Home twice.
 const { AsyncLocalStorage } = require('node:async_hooks');
+let _motionUndici = null;
+function getMotionFetch() {
+  if (_motionUndici) return _motionUndici;
+  try {
+    const undici = require('undici');
+    if (undici && typeof undici.Agent === 'function' && typeof undici.fetch === 'function') {
+      const dispatcher = new undici.Agent({ headersTimeout: 660000, bodyTimeout: 660000, connectTimeout: 15000 });
+      _motionUndici = (url, init = {}) => undici.fetch(url, { ...init, dispatcher });
+      return _motionUndici;
+    }
+  } catch { /* fall back to global fetch */ }
+  _motionUndici = fetch;
+  return _motionUndici;
+}
 
 const bypass = new AsyncLocalStorage();
 // Upper bound of parallel Home renders (the Home graphics gate has 14 slots since 2026-11-05).
@@ -44,7 +58,7 @@ function alphaDuration(html) {
 
 // Mirrors alpha-hook.mjs eligible() so a refusal is visible with its reason.
 const ALPHA_KEYS = new Set(['compositionHtml', 'renderOnlyHtml', 'assets', 'fps', 'resolution', 'workers',
-  'quality', 'format', 'timeoutMs', 'targetPath', 'workDir', 'signal', 'onProgress', 'onStatus']);
+  'quality', 'format', 'timeoutMs', 'stallTimeoutMs', 'targetPath', 'workDir', 'signal', 'onProgress', 'onStatus']);
 function alphaShape(o) {
   if (o.fps !== 24) return 'alpha_fps_' + o.fps;
   if (o.resolution !== '1920x1080') return 'alpha_resolution';
@@ -85,11 +99,31 @@ function createFrameshiftRoute({ RU, getStore, mF, jp, getJobs, Xl, isJobAborted
   // "busy" and briefly inflate the +1 capacity. They go straight to the server instead.
   // Last Home exchanges (path, status, Home error text, duration) for diagnosis.
   const homeLog = [];
-  const logHome = entry => { homeLog.push({ at: new Date().toISOString(), ...entry }); if (homeLog.length > 30) homeLog.shift(); };
+  const classifyHomeFailure = (status, error, ms) => {
+    const msg = String(error || '');
+    if (/timeout|aborted/i.test(msg)) return 'timeout';
+    if (status === 503) return (typeof ms === 'number' && ms > 20000) ? 'http_503_render_error' : 'http_503_busy';
+    if (typeof status === 'number' && status >= 400) return 'http_' + status;
+    if (/fetch failed|ECONN|socket|reset|headers/i.test(msg)) return 'network';
+    return 'other';
+  };
+  const failureReasons = {};
+  let lastFailure = null;
+  const logHome = entry => {
+    const rec = { at: new Date().toISOString(), ...entry };
+    homeLog.push(rec);
+    if (homeLog.length > 30) homeLog.shift();
+    if (rec.method === 'POST' && rec.path === '/motion/render' && (rec.status == null || rec.status >= 400)) {
+      const reason = classifyHomeFailure(rec.status, rec.error, rec.ms);
+      failureReasons[reason] = (failureReasons[reason] || 0) + 1;
+      lastFailure = { at: rec.at, path: rec.path, status: rec.status, ms: rec.ms, reason, error: rec.error || null };
+      console.warn('[home-motion] remote render failed', JSON.stringify(lastFailure));
+    }
+  };
   const tracedFetch = async (url, init = {}) => {
     const started = Date.now(), path = new URL(url).pathname.replace(/[a-f0-9]{32}/, ':id');
     try {
-      const response = await fetch(url, init);
+      const response = await getMotionFetch()(url, init);
       if (!response.ok) {
         let text = '';
         try { text = (await response.clone().text()).slice(0, 300); } catch { /* body unavailable */ }
@@ -169,6 +203,8 @@ function createFrameshiftRoute({ RU, getStore, mF, jp, getJobs, Xl, isJobAborted
     errors: 0, active: 0, reasons: {}, samples: [], last: null };
   // Whole-route active includes native fallbacks after their Home target was released.
   Object.defineProperty(stats, 'homeInFlight', { enumerable: true, get: () => inflight });
+  Object.defineProperty(stats, 'failureReasons', { enumerable: true, get: () => ({ ...failureReasons }) });
+  Object.defineProperty(stats, 'lastFailure', { enumerable: true, get: () => lastFailure });
   const reject = (reason, options) => {
     stats.reasons[reason] = (stats.reasons[reason] || 0) + 1;
     if (!NO_MISS.has(reason)) miss();
@@ -216,11 +252,26 @@ function createFrameshiftRoute({ RU, getStore, mF, jp, getJobs, Xl, isJobAborted
     return c;
   }
 
+  // vf-custom:ca-finish-strip-v1 (2026-11-28): when VIDFORGE_CA_FINISH=0, also strip
+  // pre-authored/checkpointed #vf-bloom filter rules at render/materialize time so in-flight
+  // dark custom_animations do not spend 60 s/frame in software Chromium (6x speedup).
+  const stripBloomHtml = html => {
+    if (typeof html !== 'string' || String(process.env.VIDFORGE_CA_FINISH ?? '').trim() !== '0') return html;
+    if (!html.includes('filter:url(#vf-bloom)')) return html;
+    const cleaned = html.replace(/#vf-fin\{position:absolute;inset:0;filter:url\(#vf-bloom\)\}/g, '#vf-fin{position:absolute;inset:0}');
+    if (cleaned !== html) stats.bloomStripped = (stats.bloomStripped || 0) + 1;
+    return cleaned;
+  };
+
   function wrap(original) {
     if (typeof original !== 'function') throw new TypeError('original must be a function');
     if (original.__vfFrameshiftRoute) return original;
     const routed = async function render(options) {
       stats.calls++;
+      if (options && typeof options.compositionHtml === 'string') {
+        const cleaned = stripBloomHtml(options.compositionHtml);
+        if (cleaned !== options.compositionHtml) options = { ...options, compositionHtml: cleaned };
+      }
       const self = this, native = o => {
         const run = () => scope.run(true, () => Reflect.apply(original, self, [o]));
         return globalThis.__vfHomeMotionQueue ? globalThis.__vfHomeMotionQueue.native(run) : run();
@@ -285,6 +336,7 @@ function createFrameshiftRoute({ RU, getStore, mF, jp, getJobs, Xl, isJobAborted
     if (typeof original !== 'function') throw new TypeError('original must be a function');
     if (original.__vfFrameshiftRoute) return original;
     const wrapped = async function materializeProject(workDir, compositionHtml, ...rest) {
+      compositionHtml = stripBloomHtml(compositionHtml);
       const paths = await Reflect.apply(original, this, [workDir, compositionHtml, ...rest]);
       try {
         if (paths?.projectDir && typeof compositionHtml === 'string') {
@@ -333,6 +385,16 @@ function createFrameshiftRoute({ RU, getStore, mF, jp, getJobs, Xl, isJobAborted
       stats.low.calls++;
       const rec = compositions.get(args?.projectDir);
       if (args?.projectDir) compositions.delete(args.projectDir);
+      if (args?.projectDir && String(process.env.VIDFORGE_CA_FINISH ?? '').trim() === '0') {
+        try {
+          const fs = require('node:fs'), path = require('node:path');
+          if (rec && typeof rec.html === 'string') rec.html = stripBloomHtml(rec.html);
+          const idxPath = path.join(args.projectDir, 'index.html');
+          const cur = fs.readFileSync(idxPath, 'utf8');
+          const cleaned = stripBloomHtml(cur);
+          if (cleaned !== cur) fs.writeFileSync(idxPath, cleaned, 'utf8');
+        } catch { /* best effort */ }
+      }
       if (!rec) { reject('low_no_composition', null); return passthrough(); }
       const kind = args.format === 'mov' ? 'alpha' : args.format === 'mp4' ? 'opaque' : null;
       if (!kind) { reject('low_format_' + args.format, null); return passthrough(); }

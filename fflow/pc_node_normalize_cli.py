@@ -15,7 +15,7 @@ import time
 MAX_JSON_BYTES = 65536
 MAX_BASE64_CHARS = 131072
 DEADLINE_SECONDS = 180
-SOURCE_PROBE_SECONDS = 5
+SOURCE_PROBE_SECONDS = 15
 GPU_POLICY = 'nvenc-high-qp14-v1'
 NORMALIZE_FILTER = 'scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080'
 NATIVE_FILTER = re.compile(r'(?:crop=[1-9][0-9]{0,4}:[1-9][0-9]{0,4}:[0-9]{1,5}:[0-9]{1,5},)?'
@@ -136,6 +136,17 @@ def _load_hook():
     return pc_ffmpeg_hook
 
 
+def _load_home_scope():
+    try:
+        from .pc_home_queue import HOME_SCOPE
+    except ImportError:
+        try:
+            from pc_home_queue import HOME_SCOPE
+        except ImportError:
+            return None
+    return HOME_SCOPE
+
+
 async def probe_video_source(path):
     # Metadata only: never decode/encode here or spend Home GPU/CPU permits on audio-only MP4s.
     process = await asyncio.create_subprocess_exec(
@@ -186,6 +197,12 @@ async def offload(request, *, hook=None):
 
     # This CLI owns one request in one process. The existing hook keeps all caps,
     # authenticated transport, validation and DELETE cleanup; only owned policy expands.
+    # vf-custom:normalize-home-scope-v1 (2026-11-28): only invoked under an already-admitted
+    # Home video-normalize permit (node/home-normalize.mjs); set HOME_SCOPE so Home busy-wait,
+    # big-slot wait, and transient health/blob/poll/download retries apply instead of 0 s fallback.
+    home_scope = _load_home_scope()
+    scope_token = (home_scope.set({'kind': 'video-normalize', 'source': 'pc_node_normalize_cli'})
+                   if home_scope is not None else None)
     hook.select_gpu_policy = scoped_policy
     started = time.monotonic()
     try:
@@ -194,6 +211,8 @@ async def offload(request, *, hook=None):
                                        expected_duration=recipe['duration'])
     finally:
         hook.select_gpu_policy = original_selector
+        if home_scope is not None and scope_token is not None:
+            home_scope.reset(scope_token)
     if (not isinstance(result, tuple) or len(result) != 2 or
             type(result[0]) is not int or result[0] != 0 or not isinstance(result[1], str)):
         return _record('unavailable')

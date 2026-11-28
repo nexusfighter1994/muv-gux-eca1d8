@@ -17,6 +17,6 @@ def patch_node(text):
         return text
     return text + '\n' + MARKER + ''';(()=>{
 const h=process.getBuiltinModule('module').createRequire(import.meta.url)('./vf-custom/render-prerequisite.cjs');
-const c=h.install({axn,nc,Wxo},{enabled:()=>__vfCustom.modEnabled('renderPrerequisite')});
-axn=c.axn;nc=c.nc;Wxo=c.Wxo;__vfCustom.report('renderPrerequisite',true);
+const c=h.install({axn:kOo,nc:wa,Wxo:Gsr},{enabled:()=>__vfCustom.modEnabled('renderPrerequisite')});
+kOo=c.axn;wa=c.nc;Gsr=c.Wxo;__vfCustom.report('renderPrerequisite',true);
 })();\n'''

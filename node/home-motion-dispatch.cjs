@@ -51,9 +51,10 @@ const DIRECT = new Set(['()=>A.render(D)', '()=>c.render({...d,targetPath:t,work
 const OPAQUE = 'async()=>{if(l5()){await fl(i,Math.max(Number(o)||.1,.1),{fps:Dxe});return}await __vfMotion.render(t.render.bind(t),{jobId:r,licensedJobId:RU(),getScope:()=>fhe.getStore(),lane:mF("frameshift"),checkAbort:()=>jp.get(r)?.checkAbort?.(),isAborted:()=>e.isJobAborted(r),outerSignal:Xl(),duration:o},{compositionHtml:Pxe(n.html,o),assets:n.assets,fps:Dxe,resolution:zjt,targetPath:i,workDir:a,timeoutMs:Y$a,renderOnlyHtml:xFn(l,{pacing:c})+(s?f6n({fps:Dxe}):"")||void 0,...u?.workers?{workers:u.workers}:{},...u?.quality?{quality:u.quality}:{}})}';
 function renderOnly(callback, mock = true) {
   const source = String(callback);
-  const direct = ['()=>N.render($)', '()=>d.render({...h,targetPath:t,workDir:s,timeoutMs:Number(n.timeoutMs)||1200*1e3})'];
+  const direct = ['()=>N.render($)', '()=>N.render(M)', '()=>l({providers:o,html:T,movPath:k,workDir:C,extraAssets:I,signal:p,...m?{renderTuning:m}:{}})', '()=>d.render({...h,targetPath:t,workDir:s,timeoutMs:Number(n.timeoutMs)||1200*1e3})', "()=>d.render({...h,targetPath:t,workDir:a,timeoutMs:Number(n.timeoutMs)||1200*1e3})"];
   const opaque = 'async()=>{if(j3()){await _c(i,Math.max(Number(o)||.1,.1),{fps:v_e});return}await __vfMotion.render(t.render.bind(t),{jobId:r,licensedJobId:w8(),getScope:()=>S0e.getStore(),lane:YL("frameshift"),checkAbort:()=>af.get(r)?.checkAbort?.(),isAborted:()=>e.isJobAborted(r),outerSignal:cl(),duration:o},{compositionHtml:w_e(n.html,o),assets:n.assets,fps:v_e,resolution:fWt,targetPath:i,workDir:s,timeoutMs:PWs,renderOnlyHtml:eBn(n.html)+mJe(c,{pacing:l})+(a?w7n({fps:v_e}):"")||void 0,...u?.workers?{workers:u.workers}:{},...u?.quality?{quality:u.quality}:{}})}';
-  return DIRECT.has(source) || direct.includes(source) || (!mock && (source === OPAQUE || source === opaque || validation.isCallback(callback)));
+  const opaque20261127 = "async()=>{if(OU()){await kc(i,Math.max(Number(o)||.1,.1),{fps:W2e});return}let{stallMs:d,maxRuntimeMs:p}=kSt();await __vfMotion.render(t.render.bind(t),{jobId:r,licensedJobId:tI(),getScope:()=>OZ.getStore(),lane:U4(\"frameshift\"),checkAbort:()=>Ks.get(r)?.checkAbort?.(),isAborted:()=>e.isJobAborted(r),outerSignal:Rn(),duration:o},{compositionHtml:Y2e(n.html,o),assets:n.assets,fps:W2e,resolution:HJt,targetPath:i,workDir:a,timeoutMs:p,stallTimeoutMs:d,onProgress:qu().checkpointHeartbeat,onStatus:qu().checkpointHeartbeat,renderOnlyHtml:tXn(n.html)+Wrt(c,{pacing:l})+(s?sfo({fps:W2e}):\"\")||void 0,...u?.workers?{workers:u.workers}:{},...u?.quality?{quality:u.quality}:{}}).catch(f=>{throw i1s(r,f),f})}";
+  return DIRECT.has(source) || direct.includes(source) || (!mock && (source === OPAQUE || source === opaque || source === opaque20261127 || validation.isCallback(callback)));
 }
 function availableMb() {
   try { return Number(/MemAvailable:\s+(\d+) kB/.exec(fs.readFileSync('/proc/meminfo','utf8'))?.[1] || 0)/1024; }
@@ -116,7 +117,10 @@ function createQueue({getState,getCapacity,claim,isAborted=()=>false,available=a
     stats(){return {capacity:cap(),active:scopes.size,homeActive:homeCount(),recovering:recovering(),
       queued:getState().waiters.filter(eligible).length,admitted,completed,failed,
       stagingMb:scopes.size*admission().admitMb,nativeRecovered:q.nativeRecovered||0,validationActive:validationCount(),
-      candidates:[...scopes.values()].filter(s=>s.candidate).length,checkedAt:new Date().toISOString()};},
+      candidates:[...scopes.values()].filter(s=>s.candidate).length,
+      failureReasons:globalThis.__vfFrameshiftRoute?.stats?.failureReasons||{},
+      lastFailure:globalThis.__vfFrameshiftRoute?.stats?.lastFailure||null,
+      checkedAt:new Date().toISOString()};},
   };
   return q;
 }
@@ -203,11 +207,11 @@ function install(deps){
   const admission=getAdmission();
   setAdmission(function(lane,...args){return lane==='render'?q.serverView(()=>admission.call(this,lane,...args)):admission.call(this,lane,...args);});
   const release=getRelease();
-  setRelease(function(lane,jobId,success,resource,boosted){
+  setRelease(function(lane,jobId,success,resource,boosted,...rest){
     if(lane==='render'&&q.valid(boosted)){q.release(boosted,success);boosted=false;}
     // The parent Home lease owns native demand accounting, not its recovery lease.
     if(lane==='render'&&recovery.getStore())success=false;
-    return release.call(this,lane,jobId,success,resource,boosted);
+    return release.call(this,lane,jobId,success,resource,boosted,...rest);
   });
   setEstimate(wrapEstimate(getEstimate()));
   const sampler=getSlotMeasurer();

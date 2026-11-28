@@ -5,6 +5,14 @@ MARKER = '/* vf-custom:cgroup-pressure-accounting-v1 */'
 
 
 def patch_node(text):
+    native_reclaim = re.compile(
+        r'let [\w$]+=[\w$]+=>[\w$]+\.get\([\w$]+\)\?\?0,[\w$]+=Math\.max\(0,[\w$]+\("inactive_file"\)\+[\w$]+\("active_file"\)-[\w$]+\("file_dirty"\)-[\w$]+\("file_writeback"\)\);'
+        r'return\{workingSetMb:Math\.max\([\w$]+\("anon"\)\+[\w$]+\("shmem"\),[\w$]+-[\w$]+\)/[\w$]+,reclaimableFileMb:[\w$]+/[\w$]+\}'
+    )
+    if len(native_reclaim.findall(text)) == 1:
+        if MARKER in text:
+            return text
+        return text + f'\n{MARKER};__vfCustom.report("cgroupPressureAccounting",true);\n'
     if MARKER in text:
         if text.count(MARKER) != 1 or text.count('__vfPressure.accountCgroupPressure(') != 1:
             raise RuntimeError('Cgroup pressure hook is incomplete or duplicated')

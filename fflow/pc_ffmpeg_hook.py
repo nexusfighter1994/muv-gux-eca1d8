@@ -148,6 +148,32 @@ def resolve_default_credit_font():
         raise ValueError('Default credit font unavailable') from exc
 
 
+
+# vf-custom:sha256-stat-cache-v1 (2026-11-26): avoid re-hashing unchanged source videos from disk per trim.
+_SHA256_CACHE = {}
+_SHA256_CACHE_MAX = 256
+
+
+def _cached_file_sha256(path, st):
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    cached = _SHA256_CACHE.get(key)
+    if cached is not None:
+        return cached
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    st2 = path.stat()
+    if st2.st_size != st.st_size:
+        raise ValueError('Input changed during read')
+    hex_digest = digest.hexdigest()
+    if st2.st_mtime_ns == st.st_mtime_ns:
+        if len(_SHA256_CACHE) >= _SHA256_CACHE_MAX:
+            _SHA256_CACHE.clear()
+        _SHA256_CACHE[key] = hex_digest
+    return hex_digest
+
+
 def prepare_request(command, roots):
     if not isinstance(command, list) or len(command) < 4:
         raise ValueError('Unsupported command')
@@ -167,17 +193,12 @@ def prepare_request(command, roots):
         contained(path, roots)
         if path.resolve() == output.resolve():
             raise ValueError('Input/output collision')
-        size = path.stat().st_size
+        st = path.stat()
+        size = st.st_size
         sizes.append(size)
         check_render_sizes(sizes, limits)
         name = '@' + str(len(files)) + path.suffix.lower()
-        digest = hashlib.sha256()
-        with path.open('rb') as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-                digest.update(chunk)
-        if path.stat().st_size != size:
-            raise ValueError('Input changed during read')
-        files[name] = {'sha256': digest.hexdigest(), 'size': size}
+        files[name] = {'sha256': _cached_file_sha256(path, st), 'size': size}
         sources[name] = path
         argv[pos + 1] = name
     for pos, arg in enumerate(argv[:-1]):
@@ -248,7 +269,10 @@ def refused(exc):
 # vf-custom:home-hook-timeouts-v1 (2026-11-12): control timeouts 5 -> 15 s, health 30/15 s, deadlines 900/420 s,
 # Home job cap 360 s, download read 90 s. Owner: generous timeouts; 5 s control calls fell back
 # natively (ctl_to 45-55 %) while the API was saturated after restarts.
-def http_request(url, token, method, path, data=None, timeout=15):
+# vf-custom:home-hook-timeouts-v2 (2026-11-28): control/submit/blob-check/poll 15 -> 30 s (80+42 15 s timeouts
+# during Home bursts while 30 s health succeeded), busy-wait 60 -> 90 s, blob PUT 60 -> 90 s, full-decode verify
+# 45 -> 120 s (5 valid 30-88 MB GPU renders killed at 45 s), keep_alive 10 -> 15 s.
+def http_request(url, token, method, path, data=None, timeout=30):
     control = control_url(url)
     if control is not None:
         try:
@@ -270,7 +294,7 @@ def http_request(url, token, method, path, data=None, timeout=15):
 # bulk ports, then the main tunnel. Only a refused connect (nothing sent) moves on at once; a failed
 # transfer pauses its port and raises to the existing retry paths. Home pacing still caps the line.
 BULK_PORTS = (18391, 18491, 18591)
-_bulk = {'next': 0, 'paused': {}}
+_bulk = {'next': __import__('random').randrange(len(BULK_PORTS)), 'paused': {}}  # vf-custom:bulk-spread-v1 (2026-11-28): avoid short-lived CLIs piling onto one bulk SSH tunnel
 
 
 def bulk_urls(url, now=None):
@@ -305,7 +329,7 @@ def over_bulk(url, transfer):
                 raise
 
 
-def direct_request(url, token, method, path, data=None, timeout=15):
+def direct_request(url, token, method, path, data=None, timeout=30):
     request = urllib.request.Request(url.rstrip('/') + path,
         data=None if data is None else json.dumps(data).encode('utf-8'), method=method,
         headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
@@ -323,8 +347,20 @@ def direct_request(url, token, method, path, data=None, timeout=15):
 
 def missing_blobs(url, token, files):
     """Content-addressed: only sources the PC does not hold yet cross the tunnel."""
+    # vf-custom:batch-blob-check-v1 (2026-11-26): single POST /blobs/check for multi-input jobs (fallback to GET).
+    if len(files) > 1:
+        digests = list(dict.fromkeys(ref['sha256'] for ref in files.values()))
+        if len(digests) <= 64:
+            try:
+                res = http_request(url, token, 'POST', '/blobs/check', {'digests': digests}, 30)
+                present = res.get('present') if isinstance(res, dict) else None
+                if isinstance(present, dict) and all(d in present for d in digests):
+                    return {name: ref for name, ref in files.items() if not present.get(ref['sha256'])}
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (400, 404, 405):
+                    raise
     return {name: reference for name, reference in files.items()
-            if not http_request(url, token, 'GET', '/blobs/' + reference['sha256'], None, 15).get('present')}
+            if not http_request(url, token, 'GET', '/blobs/' + reference['sha256'], None, 30).get('present')}
 
 
 def upload_missing_blobs(url, token, files, sources):
@@ -342,7 +378,7 @@ def home_scoped():
     return bool(HOME_SCOPE.get())
 
 
-HOME_BUSY_WAIT_S = 60
+HOME_BUSY_WAIT_S = 90
 
 
 async def submit_render(url, token, payload, *, wait_s=None):
@@ -355,7 +391,7 @@ async def submit_render(url, token, payload, *, wait_s=None):
     delay = .25
     while True:
         try:
-            return await asyncio.to_thread(http_request, url, token, 'POST', '/renders', payload, 15)
+            return await asyncio.to_thread(http_request, url, token, 'POST', '/renders', payload, 30)
         except urllib.error.HTTPError as exc:
             if exc.code != 503 or time.monotonic() + delay > deadline:
                 raise
@@ -438,7 +474,7 @@ def put_blob(url, token, reference, source):
 
 def put_blob_once(url, token, reference, source):
     parsed = urlsplit(url)
-    connection = http.client.HTTPConnection(parsed.hostname, parsed.port or 18191, timeout=60)
+    connection = http.client.HTTPConnection(parsed.hostname, parsed.port or 18191, timeout=90)
     try:
         connection.putrequest('PUT', '/blobs/' + reference['sha256'])
         connection.putheader('Authorization', 'Bearer ' + token)
@@ -577,7 +613,7 @@ async def decode_output(temporary, output, ffmpeg, expected_duration):
         process = await asyncio.create_subprocess_exec(ffmpeg, '-v', 'error', '-xerror', '-nostdin',
             '-threads', '1', '-i', temporary, '-map', '0', '-progress', 'pipe:1', '-f', 'null', '-',
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=45)
+        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=120)
         if process.returncode:
             raise ValueError('Remote output failed local decode')
         times = [int(line.split('=', 1)[1]) / 1_000_000 for line in stdout.decode().splitlines()
@@ -613,7 +649,7 @@ def keep_alive(url, token, identifier, stop, interval=KEEPALIVE_S):
     764 Home jobs, 2026-11-07 03:14-03:44Z). Status reads over the control tunnel touch the job."""
     while not stop.wait(interval):
         try:
-            http_request(url, token, 'GET', '/renders/' + identifier + '?metadata=1', None, 10)
+            http_request(url, token, 'GET', '/renders/' + identifier + '?metadata=1', None, 15)
         except Exception:
             pass
 
@@ -807,7 +843,7 @@ async def try_offload(command, timeout=None, expected_duration=None, cancellatio
             while True:
                 metadata = health.get('protocolVersion', 1) >= 2
                 try:
-                    result = await asyncio.to_thread(http_request, url, token, 'GET', '/renders/' + identifier + ('?metadata=1' if metadata else ''), None, 15)
+                    result = await asyncio.to_thread(http_request, url, token, 'GET', '/renders/' + identifier + ('?metadata=1' if metadata else ''), None, 30)
                     failures = 0
                 except TRANSIENT_ERRORS as exc:
                     failures += 1

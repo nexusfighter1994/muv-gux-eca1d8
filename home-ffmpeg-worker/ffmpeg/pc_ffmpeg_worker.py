@@ -26,13 +26,8 @@ from pc_ffmpeg_protocol import (DEFAULTS, MAX_BODY, MAX_INPUT, MAX_TOTAL, MAX_OU
                                 materialize_credit_argv)
 from pc_nvenc_high import (POLICY as NVENC_POLICY, nvenc_high_argv, normalized_candidate,
                            probe_nvenc_high, validate_high_output, verify_pair,
-                           utility_trim_candidate, validate_utility_trim_output)
-from pc_cuda_scale import (POLICY as CUDA_SCALE_POLICY, cuda_scale_candidate,
-                           policy_enabled as cuda_scale_enabled, probe_cuda_scale,
-                           validate_cuda_scale_output, CudaScaleCandidate,
-                           NATIVE_FILTER as CUDA_SCALE_NATIVE_FILTER,
-                           CUDA_FILTER as CUDA_SCALE_FILTER)
-from pc_nvenc_high import probe_media
+                           utility_trim_candidate, validate_utility_trim_output,
+                           _nvenc_preset, _nvenc_qp)
 
 CREATE_FLAGS = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
@@ -175,7 +170,44 @@ DOWNLOAD_LIMIT = RateLimiter(os.environ.get('VF_PC_MAX_DOWN_MBIT', '120'), 'down
 UPLOAD_LIMIT = RateLimiter(os.environ.get('VF_PC_MAX_UP_MBIT', '43'), 'upMbit')
 
 
-def low_res_simple_trim(argv, directory, contract=None, limit=240):
+GPU_SOFT_SLOTS = 6  # vf-custom:utility-trim-gpu-first-v2: low-res trims use NVENC up to this many GPU jobs
+
+# vf-custom:gpu-turbo-v1 (2026-11-27): live-tunable dynamic GPU utilization (runtime/gpu-turbo.json).
+# Keeps trims on NVENC when NVENC has headroom or CPU is saturated, and adds bonus GPU slots while SigLIP is idle.
+GPU_TURBO_FILE = Path(__file__).resolve().parent / 'runtime' / 'gpu-turbo.json'
+_GPU_TURBO_DEFAULTS = {
+    'enabled': False, 'smartSoftSlots': True, 'siglipIdleMax': 2,
+    'siglipIdleBonus': 4, 'maxGpuCapacity': 20, 'verifyEvery': 20, 'siglipPort': 18194,
+}
+_GPU_TURBO_CACHE = {'at': 0.0, 'cfg': dict(_GPU_TURBO_DEFAULTS)}
+
+
+def read_gpu_turbo(now=None):
+    now = time.monotonic() if now is None else now
+    if now - _GPU_TURBO_CACHE['at'] < 5.0:
+        return _GPU_TURBO_CACHE['cfg']
+    cfg = dict(_GPU_TURBO_DEFAULTS)
+    try:
+        raw = json.loads(GPU_TURBO_FILE.read_text(encoding='utf-8'))
+        if isinstance(raw, dict):
+            if raw.get('enabled') is True:
+                cfg['enabled'] = True
+            if raw.get('smartSoftSlots') is False:
+                cfg['smartSoftSlots'] = False
+            for k, lo, hi in (('siglipIdleMax', 0, 12), ('siglipIdleBonus', 0, 10),
+                              ('maxGpuCapacity', 4, 25), ('verifyEvery', 1, 200),
+                              ('siglipPort', 1024, 65535)):
+                v = raw.get(k)
+                if type(v) is int and lo <= v <= hi:
+                    cfg[k] = v
+    except (OSError, ValueError, AttributeError):
+        pass
+    _GPU_TURBO_CACHE['at'] = now
+    _GPU_TURBO_CACHE['cfg'] = cfg
+    return cfg
+
+
+def low_res_simple_trim(argv, directory, contract=None, limit=240, *, source_digest=None):
     """vf-custom:utility-trim-gpu-overflow-v1: single-input, unfiltered command (output size = source
     size) whose source has at most `limit` lines. Any probe problem answers False (GPU stays allowed)."""
     if argv.count('-i') != 1 or any(k in argv for k in ('-vf', '-filter:v', '-filter_complex', '-s')):
@@ -183,8 +215,9 @@ def low_res_simple_trim(argv, directory, contract=None, limit=240):
     if contract is not None:
         return 0 < contract.height <= limit
     try:
-        from pc_nvenc_high import probe_media, video_stream
-        source = video_stream(probe_media(Path(directory) / argv[argv.index('-i') + 1], run))
+        from pc_nvenc_high import _probe_media_cached, _valid_digest, video_stream
+        cache_key = source_digest if _valid_digest(source_digest) else None
+        source = video_stream(_probe_media_cached(Path(directory) / argv[argv.index('-i') + 1], run, cache_key))
         return 0 < int(source.get('height') or 0) <= limit
     except Exception:
         return False
@@ -199,11 +232,49 @@ def log_job_shape(root, argv, eligible, nvenc, lane):
              'pix': value('-pix_fmt'), 'vf': '-vf' in argv or '-filter:v' in argv,
              'fc': '-filter_complex' in argv, 'af': '-af' in argv or '-filter:a' in argv,
              'bitrate': any(k in argv for k in ('-b:v', '-maxrate')), 'frames': value('-frames:v')}
+    path = Path(root) / 'job-shapes.jsonl'
     try:
-        with open(Path(root) / 'job-shapes.jsonl', 'a', encoding='utf-8') as stream:
+        # Bounded: it had grown to 292 MB by 2026-11-05. Keep the newest 5 MB once it passes 50 MB.
+        if path.stat().st_size > JOB_SHAPES_CAP:
+            with open(path, 'rb') as source:
+                source.seek(-JOB_SHAPES_KEEP, 2)
+                source.readline()
+                tail = source.read()
+            path.write_bytes(tail)
+    except OSError:
+        pass
+    try:
+        with open(path, 'a', encoding='utf-8') as stream:
             stream.write(json.dumps(shape) + '\n')
     except OSError:
         pass
+
+
+JOB_SHAPES_CAP = 50 * 1024 * 1024
+JOB_SHAPES_KEEP = 5 * 1024 * 1024
+
+
+# Temp work of this process and its children (Motion vfmo-job-*, Chromium, Node, FFmpeg) lives on E:
+# next to the runtime. On 2026-11-05 C: was 97 % full: 1,594 vfmo-job dirs (7.7 GB) in %TEMP% whose
+# in-process cleanup had failed while Chromium still held files.
+TEMP_PREFIXES = ('vfmo-job-',)
+TEMP_MAX_AGE = 2 * 3600  # Motion jobs end within 610 s; 2 h untouched = orphaned.
+TEMP_SWEEP_SECONDS = 600
+
+
+def use_work_temp(root):
+    """Point TEMP/TMP and tempfile at <root>/tmp; returns it plus the previous temp dirs to sweep."""
+    previous = {Path(p).resolve() for p in (os.environ.get('TEMP'), os.environ.get('TMP'), tempfile.gettempdir()) if p}
+    work = Path(root).resolve() / 'tmp'
+    work.mkdir(parents=True, exist_ok=True)
+    os.environ['TEMP'] = os.environ['TMP'] = str(work)
+    tempfile.tempdir = str(work)
+    return work, sorted(p for p in previous if p != work)
+
+
+def sweep_temp_dirs(directories, max_age=TEMP_MAX_AGE):
+    found = [d for root in directories for prefix in TEMP_PREFIXES for d in Path(root).glob(prefix + '*')]
+    return remove_stale_dirs(found, set(), max_age)
 
 
 class Worker:
@@ -235,13 +306,8 @@ class Worker:
         self.nvenc_failure_epoch = 0
         self.nvenc_fatal_error = None
         self.nvenc_utility_error = None
-        self.cuda_scale_ready = False
-        self.cuda_scale_error = None
-        self.cuda_scale_started = 0
-        self.cuda_scale_completed = 0
-        self.cuda_scale_cpu_recoveries = 0
-        self.last_cuda_scale = None
-        self.cuda_scale_policy_path = self.root / 'cuda-scale-policy.json'
+        self.nvenc_utility_misses = []
+        self.nvenc_quality_misses = []
         self.decode_sources = {}
         self.failed = 0
         self.last_error = None
@@ -265,24 +331,58 @@ class Worker:
         self.nvenc_enabled = bool(nvenc_enabled)
         self.nvenc_ready = bool(self.nvenc_enabled and self.ready and probe_gpu
                                 and probe_nvenc_high(self.ffmpeg, self.root, run))
-        scale_probe = {}
-        self.cuda_scale_ready = bool(self.nvenc_ready and self.gpu_ready and probe_gpu
-                                     and probe_cuda_scale(self.ffmpeg, self.root, run, diagnostics=scale_probe))
-        self.cuda_scale_error = scale_probe.get('error')
         # Scene detection runs in WSL with the server's exact packages; unavailable unless verified.
         # Worker count comes from the VidForge PC Boost settings (sceneWorkers), like CPU/GPU workers.
         self.scenes = SceneRunner(self.root, self.blob_path, probe=probe_gpu, background_probe=True,
                                   capacity=self.config['sceneWorkers'],
                                   transfer_limits=self.transfer_limits.get)
         self.stopping = threading.Event()
+        self.siglip_active = None
+        self.siglip_checked = 0.0
         self.reaper = threading.Thread(target=self.reap, daemon=True)
         self.reaper.start()
+        self.siglip_poller = threading.Thread(target=self._poll_siglip_loop, daemon=True)
+        self.siglip_poller.start()
+
+    def _poll_siglip_loop(self):
+        import urllib.request
+        while not self.stopping.wait(3.0):
+            cfg = read_gpu_turbo()
+            if not cfg['enabled']:
+                continue
+            try:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{cfg['siglipPort']}/health",
+                    headers={'Authorization': 'Bearer ' + self.token, 'X-VF-Local': '1'})
+                with urllib.request.urlopen(req, timeout=0.6) as resp:
+                    data = json.loads(resp.read(16384))
+                act = data.get('active_tasks')
+                if type(act) is int and act >= 0:
+                    self.siglip_active = act
+                    self.siglip_checked = time.monotonic()
+            except Exception:
+                pass
+
+    def effective_gpu_capacity(self):
+        base = self.config['gpuWorkers'] if (self.gpu_ready or self.nvenc_ready) else 0
+        if base <= 0 or not self.nvenc_ready:
+            return base
+        cfg = read_gpu_turbo()
+        if not cfg['enabled'] or cfg['siglipIdleBonus'] <= 0:
+            return base
+        if (self.siglip_active is not None
+                and time.monotonic() - self.siglip_checked < 15.0
+                and self.siglip_active <= cfg['siglipIdleMax']
+                and len(self.nvenc_sessions.waiters) == 0):
+            return min(cfg['maxGpuCapacity'], base + cfg['siglipIdleBonus'])
+        return base
 
     def windowed_active(self, lane, window=5.0):
         """Running jobs plus jobs finished within `window` seconds, capped at capacity."""
         cutoff = time.monotonic() - window
         self.recent[lane] = [t for t in self.recent[lane] if t >= cutoff]
-        return min(self.config[lane + 'Workers'], self.busy[lane] + len(self.recent[lane]))
+        cap = self.effective_gpu_capacity() if lane == 'gpu' else self.config[lane + 'Workers']
+        return min(cap, self.busy[lane] + len(self.recent[lane]))
 
     def health(self):
         with self.lock:
@@ -303,18 +403,18 @@ class Worker:
                           nvencRecoveryVersion=1, nvencRequalifying=self.nvenc_requalifying,
                           nvencRequalifications=self.nvenc_requalifications,
                           nvencFatalError=self.nvenc_fatal_error,
-                          nvencUtilityReady=self.nvenc_ready and self.nvenc_utility_error is None,
+                          nvencUtilityReady=self.nvenc_ready and not self.utility_blocked(),
                           nvencUtilityLastError=self.nvenc_utility_error,
                           nvencIsolationVersion=1,
-                        cudaScalePolicy=CUDA_SCALE_POLICY,
-                        cudaScaleReady=self.cuda_scale_ready and self.nvenc_ready and self.gpu_ready,
-                        cudaScaleEnabled=cuda_scale_enabled(self.cuda_scale_policy_path),
-                        cudaScaleStarted=self.cuda_scale_started, cudaScaleCompleted=self.cuda_scale_completed,
-                        cudaScaleCpuRecoveries=self.cuda_scale_cpu_recoveries,
-                        cudaScaleLastError=self.cuda_scale_error, lastCudaScale=self.last_cuda_scale,
+                          nvencQualityMisses=len(self.nvenc_quality_misses),
+                          **(self.cpu_cap.status() if getattr(self, 'cpu_cap', None) else {}),
                         gpuCpuRecoveries=self.gpu_cpu_recoveries,
                         gpuBusy=self.busy['gpu'], cpuCapacity=self.config['cpuWorkers'],
-                        gpuCapacity=self.config['gpuWorkers'] if self.gpu_ready or self.nvenc_ready else 0,
+                        gpuCapacity=self.effective_gpu_capacity(),
+                        nvencPreset=_nvenc_preset(), nvencQp=int(_nvenc_qp()),
+                        siglipActive=self.siglip_active,
+                        gpuTurboBonus=max(0, self.effective_gpu_capacity() - (self.config['gpuWorkers'] if self.gpu_ready or self.nvenc_ready else 0)),
+                        gpuTurboEnabled=read_gpu_turbo()['enabled'],
                         lastError=self.last_error,
                         remoteAge=None if self.last_remote is None else round(time.monotonic() - self.last_remote, 1),
                         quality='nvenc-high-qp14;sampled-native-quality-audio-mixed-join' if self.nvenc_ready else
@@ -345,10 +445,12 @@ class Worker:
                 raise RuntimeError('disabled')
             # Legacy gpuEligible never enables encoding; only VF's explicit versioned policy does.
             policy_requested = payload.get('gpuPolicy') == NVENC_POLICY
-            use_nvenc = self.nvenc_ready and policy_requested and self.config['gpuWorkers'] > 0
-            gpu_cmd = cuda_decode_argv(argv) if not policy_requested and self.gpu_ready and self.config['gpuWorkers'] > 0 else None
-            lane = 'gpu' if (gpu_cmd or use_nvenc) and self.busy['gpu'] < self.config['gpuWorkers'] else 'cpu'
-            if self.busy[lane] >= self.config[lane + 'Workers']:
+            eff_gpu_cap = self.effective_gpu_capacity()
+            use_nvenc = self.nvenc_ready and policy_requested and eff_gpu_cap > 0
+            gpu_cmd = cuda_decode_argv(argv) if not policy_requested and self.gpu_ready and eff_gpu_cap > 0 else None
+            lane = 'gpu' if (gpu_cmd or use_nvenc) and self.busy['gpu'] < eff_gpu_cap else 'cpu'
+            lane_cap = eff_gpu_cap if lane == 'gpu' else self.config['cpuWorkers']
+            if self.busy[lane] >= lane_cap:
                 raise RuntimeError('busy')
             self.busy[lane] += 1
         directory = None
@@ -386,12 +488,13 @@ class Worker:
                 (directory / name).write_bytes(data)
             encoding = False
             utility_contract = None
-            scale_plan = None
+            first_ref = files.get(argv[argv.index('-i') + 1]) if '-i' in argv else None
+            first_digest = first_ref.get('sha256') if isinstance(first_ref, dict) else None
             if lane == 'gpu' and use_nvenc:
-                candidate = normalized_candidate(argv, directory, run)
-                if candidate is None and self.nvenc_utility_error is None:
+                candidate = normalized_candidate(argv, directory, run, source_digest=first_digest)
+                if candidate is None and not self.utility_blocked():
                     try:
-                        utility = utility_trim_candidate(argv, directory, run)
+                        utility = utility_trim_candidate(argv, directory, run, source_digest=first_digest)
                     except subprocess.SubprocessError:
                         utility = None
                     if utility is not None:
@@ -401,7 +504,21 @@ class Worker:
                 # <=240p trims are NVENC-eligible, so they filled the GPU and 1080p trims fell back to x264
                 # (12-20 vs 2.0-2.3 core-s). <=240p cost x264 and NVENC about the same CPU (0.4-1.3 vs
                 # 0.6-0.9 core-s, NVENC files ~2x larger): keep them on x264 while a CPU slot is free.
-                if candidate is not None and low_res_simple_trim(argv, directory, utility_contract):
+                # vf-custom:utility-trim-gpu-first-v2 (2026-11-15, owner: "Vorallem ffmpeg gpu. Das darf ruhig
+                # rattern!"): with the CPU preference the GPU idled (encoder 0-9 %, 1/8 NVENC sessions) while all
+                # 12 CPU slots were busy. Low-res trims now stay on NVENC until more than GPU_SOFT_SLOTS GPU jobs
+                # run; only above that they move to a free CPU slot, so 1080p trims still find GPU slots.
+                turbo = read_gpu_turbo()
+                if turbo['enabled'] and turbo['smartSoftSlots']:
+                    nv_pressured = (self.nvenc_sessions.active >= max(1, self.nvenc_sessions.capacity - 2)
+                                    or len(self.nvenc_sessions.waiters) > 0
+                                    or self.busy['gpu'] >= max(8, self.effective_gpu_capacity() - 2))
+                    cpu_has_slack = self.busy['cpu'] < max(2, self.config['cpuWorkers'] - 3)
+                    spill_low_res = nv_pressured and cpu_has_slack
+                else:
+                    spill_low_res = self.busy['gpu'] > GPU_SOFT_SLOTS
+                if (candidate is not None and spill_low_res
+                        and low_res_simple_trim(argv, directory, utility_contract, source_digest=first_digest)):
                     with self.lock:
                         if self.busy['cpu'] < self.config['cpuWorkers']:
                             self.busy['gpu'] -= 1
@@ -412,16 +529,19 @@ class Worker:
                 if candidate is not None:
                     gpu_cmd = candidate
                     encoding = True
-                    if (utility_contract is None and self.cuda_scale_ready and self.gpu_ready
-                            and cuda_scale_enabled(self.cuda_scale_policy_path)):
-                        scale_plan = cuda_scale_candidate(argv, candidate, directory,
-                            probe=lambda path: probe_media(path, run))
-                        if scale_plan is not None:
-                            gpu_cmd = list(scale_plan.argv)
                     # Utility trims qualify CPU decode + NVENC with their original clock.
-                    if scale_plan is None and utility_contract is None and cuda_decode_argv(argv) and self.gpu_ready:
+                    if utility_contract is None and cuda_decode_argv(argv) and self.gpu_ready:
                         source = directory / argv[argv.index('-i') + 1]
-                        if h264_decode_source(self.ffmpeg, source):
+                        with self.lock:
+                            dec_ok = self.decode_sources.get(first_digest) if first_digest else None
+                        if dec_ok is None:
+                            dec_ok = h264_decode_source(self.ffmpeg, source)
+                            if first_digest:
+                                with self.lock:
+                                    if len(self.decode_sources) >= 512:
+                                        self.decode_sources.clear()
+                                    self.decode_sources[first_digest] = dec_ok
+                        if dec_ok:
                             index = gpu_cmd.index('-i')
                             gpu_cmd = gpu_cmd[:index] + ['-hwaccel', 'cuda'] + gpu_cmd[index:]
             if lane == 'gpu' and not encoding:
@@ -453,17 +573,14 @@ class Worker:
                 with self.lock:
                     if encoding:
                         self.nvenc_started += 1
-                        verify = self.nvenc_started <= 3 or self.nvenc_started % 20 == 0
+                        v_every = read_gpu_turbo()['verifyEvery'] if read_gpu_turbo()['enabled'] else 20
+                        verify = self.nvenc_started <= 3 or self.nvenc_started % v_every == 0
                         mixed_verify = self.nvenc_started <= 3
-                        if scale_plan is not None:
-                            self.cuda_scale_started += 1
-                            verify = verify or self.cuda_scale_started <= 3 or self.cuda_scale_started % 20 == 0
-                            mixed_verify = mixed_verify or self.cuda_scale_started <= 3
                     else:
                         self.gpu_started += 1
                         verify = self.gpu_started <= 3 or self.gpu_started % 20 == 0
             chosen = gpu_cmd if lane == 'gpu' else argv
-            command = self.file_command(chosen, directory, files, cuda_scale_plan=scale_plan)
+            command = self.file_command(chosen, directory, files)
             job = dict(id=uuid.uuid4().hex, state='running', lane=lane, directory=directory,
                        transferLimits=dict(limits),
                        touched=time.monotonic(), process=None, cancel=threading.Event(),
@@ -472,9 +589,6 @@ class Worker:
                        file_names=list(files), verify=verify, nvenc=encoding, mixed_verify=mixed_verify)
             if utility_contract is not None:
                 job['utility_contract'] = utility_contract
-            if scale_plan is not None:
-                job['cuda_scale_plan'] = scale_plan
-                job['cuda_scale_started_at'] = time.monotonic()
             with self.lock:
                 self.jobs[job['id']] = job
             job['thread'] = threading.Thread(target=self.render, args=(job,), daemon=True)
@@ -487,18 +601,8 @@ class Worker:
                 shutil.rmtree(directory, ignore_errors=True)
             raise
 
-    def file_command(self, argv, directory, files, *, cuda_scale_plan=None):
-        if cuda_scale_plan is not None:
-            if (not isinstance(cuda_scale_plan, CudaScaleCandidate)
-                    or tuple(argv) != cuda_scale_plan.argv or set(files) != {'@0.mp4'}):
-                raise ValueError('Invalid internal CUDA scale plan')
-            # Validate native file/filter materialization before applying the owned transform.
-            approved = list(argv)
-            approved[approved.index('-vf') + 1] = CUDA_SCALE_NATIVE_FILTER
-            argv = materialize_credit_argv(approved, directory, files)
-            argv[argv.index('-vf') + 1] = CUDA_SCALE_FILTER
-        else:
-            argv = materialize_credit_argv(argv, directory, files)
+    def file_command(self, argv, directory, files):
+        argv = materialize_credit_argv(argv, directory, files)
         command = [self.ffmpeg, '-nostdin']
         for arg in argv:
             if arg == '-i':
@@ -565,6 +669,18 @@ class Worker:
             if now - blob.stat().st_mtime > keep_seconds or total > max_bytes:
                 blob.unlink(missing_ok=True)
 
+    def start_temp_sweeper(self, directories, interval=TEMP_SWEEP_SECONDS):
+        # Own thread: the first pass over a full old %TEMP% takes minutes and must not stall reap().
+        def run():
+            while not self.stopping.wait(60 if run.first else interval):
+                run.first = False
+                try:
+                    self.temp_swept += sweep_temp_dirs(directories)
+                except Exception:
+                    pass
+        run.first, self.temp_swept = True, 0
+        threading.Thread(target=run, daemon=True, name='temp-sweep').start()
+
     def sweep_render_dirs(self, max_age=600):
         # Setup between mkdtemp and job registration takes seconds; 10 min idle means orphaned.
         with self.lock:
@@ -623,6 +739,8 @@ class Worker:
                     raise
                 attempts += 1
                 job['nvencSessionRetries'] = attempts
+                # vf-custom:nvenc-retry-unlink-v1 (2026-11-27): remove 0-byte output created before error-21 so retry never hits "already exists".
+                job['output'].unlink(missing_ok=True)
                 if job['cancel'].is_set():
                     raise RuntimeError('cancelled') from exc
                 if attempts >= 12 or time.monotonic() >= retry_until:
@@ -655,8 +773,63 @@ class Worker:
                 process.kill()
                 process.wait(timeout=5)
 
+    # vf-custom:utility-trim-no-quarantine-v1 (2026-11-22, owner: "Die gpu soll ruhig im home arbeiten!"). One utility
+    # contract mismatch used to switch the utility-trim NVENC recipe off until the next worker start
+    # (20.11.: one clip -> 1.5 days of plain trims on x264, GPU idle). The clip is re-encoded on CPU as
+    # before; the recipe only pauses while UTILITY_MISS_LIMIT mismatches fall into UTILITY_MISS_WINDOW.
+    UTILITY_MISS_WINDOW = 600
+    UTILITY_MISS_LIMIT = 3
+
+    def utility_blocked(self, now=None):
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            self.nvenc_utility_misses = [t for t in self.nvenc_utility_misses
+                                         if now - t < self.UTILITY_MISS_WINDOW]
+            return len(self.nvenc_utility_misses) >= self.UTILITY_MISS_LIMIT
+
+    # vf-custom:home-decode-sample-v1 (2026-11-22, owner: "Wozu pruefen? Brauchen wir das wirklich???"). The full decode
+    # of every output was 32 % of Home's ffmpeg process time and had found no defect in the last 300 failure
+    # records. It now runs for the first 3 jobs, every sampled GPU job and every Nth job
+    # (runtime/verify-sample.json {"every": N}; default 20, 1 = every job, 0 = never; read every 5 s).
+    DECODE_CHECK_EVERY = 20
+
+    def decode_check_every(self, now=None):
+        now = time.monotonic() if now is None else now
+        cached = getattr(self, '_decode_check_cache', None)
+        if cached and now - cached[0] < 5:
+            return cached[1]
+        value = self.DECODE_CHECK_EVERY
+        try:
+            raw = json.loads((self.root / 'verify-sample.json').read_text(encoding='utf-8')).get('every')
+            if type(raw) is int and 0 <= raw <= 1000:
+                value = raw
+        except (OSError, ValueError, AttributeError):
+            pass
+        self._decode_check_cache = (now, value)
+        return value
+
+    def decode_check_due(self, job):
+        every = self.decode_check_every()
+        with self.lock:
+            self._decode_check_seen = getattr(self, '_decode_check_seen', 0) + 1
+            seen = self._decode_check_seen
+        if every == 1 or job.get('verify') and job.get('lane') == 'gpu':
+            return True
+        if every == 0:
+            return False
+        return seen <= 3 or seen % every == 0
+
+    def quality_miss_isolated(self, now=None, window=1800):
+        # Owner 2026-11-05: NVENC must never be switched off for quality. A sampled clip below SSIM_MIN
+        # is re-encoded on CPU and NVENC stays on (before, one miss disabled it for the worker's lifetime).
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            self.nvenc_quality_misses = [t for t in self.nvenc_quality_misses if now - t < window] + [now]
+            return True
+
     def request_nvenc_recheck(self, reason):
-        if reason != 'ffmpeg_failed':
+        # Any NVENC failure only pauses NVENC: the probe requalifies it after 60 s (never permanent).
+        if not reason:
             return False
         with self.lock:
             if (not self.nvenc_enabled or self.nvenc_requalifying or self.nvenc_fatal_error
@@ -719,9 +892,8 @@ class Worker:
                     tail = stream.read(8192).decode('utf-8', 'replace')
             record = {'at': time.time(), 'id': identifier, 'error': str(error),
                       'lane': job['lane'], 'nvenc': job.get('nvenc', False),
-                      'cudaScale': 'cuda_scale_plan' in job,
                       'argv': job.get('original_argv'), 'stderrTail': tail,
-                      'cpuRecoveryPending': gpu_recovery}
+                      'cpuRecoveryPending': gpu_recovery, 'ssim': getattr(error, 'ssim', None)}
             (directory / (identifier + '.json')).write_text(json.dumps(record), encoding='utf-8')
         except (OSError, KeyError, TypeError, ValueError):
             pass
@@ -734,14 +906,13 @@ class Worker:
             output = job['output']
             try:
                 self.execute_render(job, job['command'])
-                runner([self.ffmpeg, '-v', 'error', '-xerror', '-threads', '1', '-i', str(output), '-map', '0', '-f', 'null', '-'])
+                if self.decode_check_due(job):
+                    runner([self.ffmpeg, '-v', 'error', '-xerror', '-threads', '1', '-i', str(output), '-map', '0', '-f', 'null', '-'])
                 if job.get('nvenc'):
                     if 'utility_contract' in job:
                         validate_utility_trim_output(output, runner, job['utility_contract'])
                     else:
-                        media = validate_high_output(output, runner)
-                        if 'cuda_scale_plan' in job:
-                            validate_cuda_scale_output(media, job['cuda_scale_plan'])
+                        validate_high_output(output, runner)
                 if job['lane'] == 'gpu' and job.get('verify', True):
                     reference = job['directory'] / 'cpu-reference.mp4'
                     runner(job['cpu_command'][:-1] + [str(reference)], timeout=120)
@@ -762,20 +933,14 @@ class Worker:
                     if job.get('nvenc'):
                         utility_failure = ('utility_contract' in job
                                            and str(exc) == 'nvenc_utility_contract_mismatch')
-                        scale_failure = ('cuda_scale_plan' in job and str(exc) in
-                                         ('cuda_scale_output_mismatch', 'nvenc_reference_quality_mismatch'))
-                        isolated = utility_failure or scale_failure or str(exc) == 'nvenc_session_busy'
-                        if 'cuda_scale_plan' in job:
-                            self.cuda_scale_ready = False
-                            self.cuda_scale_error = str(exc)
-                            self.cuda_scale_cpu_recoveries += 1
+                        isolated = (utility_failure or str(exc) == 'nvenc_session_busy'
+                                    or (str(exc) == 'nvenc_reference_quality_mismatch' and self.quality_miss_isolated()))
                         if utility_failure:
                             # Reject this output and quarantine this recipe, not unrelated NVENC work.
                             self.nvenc_utility_error = str(exc)
+                            self.nvenc_utility_misses.append(time.monotonic())
                         elif not isolated:
                             self.nvenc_failure_epoch += 1
-                            if str(exc)!='ffmpeg_failed':
-                                self.nvenc_fatal_error=str(exc)
                             self.nvenc_ready = False
                             self.nvenc_last_error = str(exc)
                     else:
@@ -801,12 +966,6 @@ class Worker:
                 self.completed['cpu' if recovered else job['lane']] += 1
                 if job.get('nvenc') and not recovered:
                     self.completed_nvenc += 1
-                    if 'cuda_scale_plan' in job:
-                        self.cuda_scale_completed += 1
-                        self.last_cuda_scale = {'id': job['id'], 'sha256': digest,
-                            'frames': job['cuda_scale_plan'].frames, 'policy': CUDA_SCALE_POLICY,
-                            'atUtcEpoch': time.time(), 'qualitySsim': job.get('qualitySsim'),
-                            'elapsedMs': round((time.monotonic() - job['cuda_scale_started_at']) * 1000)}
         except Exception as exc:
             self.record_render_failure(job, exc)
             with self.lock:
@@ -831,8 +990,6 @@ class Worker:
                 output = job['output']
                 result.update(size=output.stat().st_size, suffix=output.suffix, sha256=job['sha256'])
                 result['gpuPolicy'] = NVENC_POLICY if job.get('nvenc') and not job.get('gpuRecoveredOnCpu') else None
-                if 'cuda_scale_plan' in job and not job.get('gpuRecoveredOnCpu'):
-                    result['cudaScalePolicy'] = CUDA_SCALE_POLICY
             elif job['state'] == 'failed':
                 result['error'] = job['error']
         if result['state'] == 'done' and not metadata:
@@ -853,8 +1010,8 @@ class Worker:
         ticks = 0
         while not self.stopping.wait(1):
             ticks += 1
-            if not self.nvenc_ready and self.nvenc_last_error=='ffmpeg_failed':
-                self.request_nvenc_recheck('ffmpeg_failed')
+            if not self.nvenc_ready and self.nvenc_last_error:
+                self.request_nvenc_recheck(self.nvenc_last_error)
             if ticks % 60 == 0:
                 try:
                     self.prune_blobs()
@@ -867,6 +1024,10 @@ class Worker:
                     pass
             with self.lock:
                 for identifier, job in list(self.jobs.items()):
+                    # A result write can block > 20 s in the congested tunnel; reaping that job deleted
+                    # it mid-download (2026-11-05 22:05: 154 failed result transfers, then 404 on retry).
+                    if job.get('streaming', 0) > 0:
+                        continue
                     if time.monotonic() - job['touched'] > 20:
                         self.cancel(identifier)
             self.scenes.reap()
@@ -910,14 +1071,30 @@ def make_server(worker, port=18191):
                 if self.path.startswith(('/motion/', '/map/')):
                     graphics = getattr(worker, 'graphics', None)
                     if graphics is None: return self.respond(503, {'error': 'graphics_offline'})
-                    return graphics.dispatch(self, DOWNLOAD_LIMIT, UPLOAD_LIMIT)
+                    orig_end_headers = self.end_headers
+                    def _motion_end_headers():
+                        try:
+                            self.connection.settimeout(120)
+                        except OSError:
+                            pass
+                        return orig_end_headers()
+                    self.end_headers = _motion_end_headers
+                    try:
+                        return graphics.dispatch(self, DOWNLOAD_LIMIT, UPLOAD_LIMIT)
+                    finally:
+                        self.end_headers = orig_end_headers
                 data = None
-                if self.command in ('POST', 'PUT') and not self.path.startswith('/blobs/'):
+                if self.command in ('POST', 'PUT') and (self.path == '/blobs/check' or not self.path.startswith('/blobs/')):
                     length = int(self.headers.get('Content-Length', '0'))
-                    if not 0 < length <= (16384 if self.path in ('/config', '/config/validate', '/transfer-limits') else MAX_BODY):
+                    if not 0 < length <= (16384 if self.path in ('/config', '/config/validate', '/transfer-limits', '/blobs/check') else MAX_BODY):
                         return self.respond(413, {'error': 'body_limit'})
                     self.connection.settimeout(15)
                     data = json.loads(self.rfile.read(length))
+                if self.path == '/blobs/check' and self.command == 'POST':
+                    digests = data.get('digests') if isinstance(data, dict) else None
+                    if not isinstance(digests, list) or not 0 <= len(digests) <= 64:
+                        raise ValueError('Invalid blob check list')
+                    return self.respond(200, {'present': {d: worker.blob_path(d).is_file() for d in digests}})
                 blob = re.fullmatch(r'/blobs/([a-f0-9]{64})', self.path)
                 if blob and self.command == 'GET':
                     path = worker.blob_path(blob[1])
@@ -957,17 +1134,28 @@ def make_server(worker, port=18191):
                     if result['state'] != 'done':
                         return self.respond(409, {'error': 'not_ready'})
                     with worker.lock:
-                        output = worker.jobs[identifier]['output']
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'application/octet-stream')
-                    self.send_header('Content-Length', str(result['size']))
-                    self.end_headers()
-                    with output.open('rb') as stream:
-                        while data := stream.read(256 * 1024):
-                            UPLOAD_LIMIT.take(len(data))
-                            with worker.lock:
-                                worker.jobs[identifier]['touched'] = time.monotonic()
-                            self.wfile.write(data)
+                        job = worker.jobs[identifier]
+                        output = job['output']
+                        job['streaming'] = job.get('streaming', 0) + 1
+                    try:
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'application/octet-stream')
+                        self.send_header('Content-Length', str(result['size']))
+                        self.end_headers()
+                        last_touch = time.monotonic()
+                        with output.open('rb') as stream:
+                            while data := stream.read(256 * 1024):
+                                UPLOAD_LIMIT.take(len(data))
+                                now = time.monotonic()
+                                if now - last_touch >= 2.0:
+                                    last_touch = now
+                                    with worker.lock:
+                                        job['touched'] = now
+                                self.wfile.write(data)
+                    finally:
+                        with worker.lock:
+                            job['streaming'] -= 1
+                            job['touched'] = time.monotonic()
                     return
                 elif re.fullmatch(r'/renders/[a-f0-9]{32}(?:\?metadata=1)?', self.path):
                     if self.command == 'GET':
@@ -983,9 +1171,15 @@ def make_server(worker, port=18191):
                 self.respond(400, {'error': 'invalid_request'})
             except KeyError:
                 self.respond(404, {'error': 'not_found'})
-            except RuntimeError:
+            except RuntimeError as err:
+                msg = str(err)
+                if msg not in ('motion busy', 'shared worker budget unavailable', 'cancelled or replay'):
+                    try:
+                        sys.stderr.write(f'[worker] 503 {self.command} {self.path}: {msg[:400]}\n')
+                    except Exception:
+                        pass
                 self.respond(503, {'error': 'unavailable'})
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
             except Exception:
                 self.respond(500, {'error': 'internal_error'})
@@ -1015,9 +1209,16 @@ def main():
     parser.add_argument('--port', type=int, default=18191)
     parser.add_argument('--initial-config-file', type=Path)
     args = parser.parse_args()
+    # Before any child starts: every FFmpeg/Node/Chromium child inherits the shared CPU-capped job.
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import pc_cpu_cap
+    cpu_cap = pc_cpu_cap.install('ffmpeg')
+    work_temp, previous_temp = use_work_temp(args.root)
     config = initial_config(args.initial_config_file)
     # Token creation is owned by the parent; startup never changes an existing credential.
     worker = Worker(args.ffmpeg, args.token_file.read_text().strip(), args.root)
+    worker.cpu_cap = cpu_cap
+    worker.start_temp_sweeper([work_temp, *previous_temp])
     if config is not None:
         worker.update_config(config)
     graphics_root = os.environ.get('VF_GRAPHICS_ROOT')

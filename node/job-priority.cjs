@@ -16,9 +16,18 @@ const UNKNOWN_TIER = 5;
 const { schedulingSettings } = require('./scheduling-settings.cjs');
 const BUCKETS = 20;
 
+// vf-custom:planning-tier0-guard-v1 (2026-11-28): once a job has completed segments
+// (completedSegments > 0), transient basis === 'planning' (e.g. while totalSegments is null)
+// stays in 'segments' (Tier 4 under earlyPhasePriority) instead of jumping to Tier 0 (0|xx)
+// ahead of assembly / chunk-composition / 90%-done jobs.
+function effectiveBasis(d) {
+  if (d?.basis === 'planning' && Number.isFinite(d.completedSegments) && d.completedSegments > 0) return 'segments';
+  return d?.basis;
+}
+
 function phaseFraction(d) {
   const ratio = (a, b) => (Number.isFinite(a) && Number.isFinite(b) && b > 0 ? Math.max(0, Math.min(1, a / b)) : 0);
-  switch (d?.basis) {
+  switch (effectiveBasis(d)) {
     case 'chunk-composition': return ratio(d.completedChunks, d.totalChunks);
     case 'segments': return ratio(d.completedSegments, d.totalSegments);
     case 'planning': return ratio(d.plannedChunks, d.totalChunks);
@@ -32,13 +41,13 @@ function phaseFraction(d) {
 // composition, i.e. before every long video that is still rendering segments. Long videos
 // that already compose chunks keep their place. shortMax 0 = off.
 function isShort(detail, shortMax) {
-  return shortMax > 0 && detail?.basis === 'segments' && Number.isFinite(detail.totalSegments)
+  return shortMax > 0 && effectiveBasis(detail) === 'segments' && Number.isFinite(detail.totalSegments)
     && detail.totalSegments > 0 && detail.totalSegments <= shortMax;
 }
 
 function rankKey(jobId, detail, row, { early = false, shortMax = 0 } = {}) {
   const tiers = early ? EARLY_TIERS : TIERS;
-  const tier = isShort(detail, shortMax) ? tiers['chunk-composition'] : tiers[detail?.basis] ?? UNKNOWN_TIER;
+  const tier = isShort(detail, shortMax) ? tiers['chunk-composition'] : tiers[effectiveBasis(detail)] ?? UNKNOWN_TIER;
   const bucket = Math.max(0, Math.min(BUCKETS, Math.floor(phaseFraction(detail) * BUCKETS + 1e-9)));
   const stamp = v => (typeof v === 'string' && v ? v : '~');
   return `${tier}|${String(BUCKETS - bucket).padStart(2, '0')}|${stamp(row?.started_at)}|${stamp(row?.queued_at)}|${jobId}`;
@@ -88,14 +97,20 @@ function createJobPriority({ getJobs, getLanes, progress, getDb, wake = () => {}
       stats.at = new Date().toISOString();
       stats.top = [...jobs].map(([id, j]) => [updates.get(id)?.key ?? j.priority, id]).sort((a, b) => (a[0] < b[0] ? -1 : 1))
         .slice(0, 3).map(([priority, jobId]) => ({ jobId, priority }));
-      if (!updates.size) return 0;
       for (const [jobId, { key }] of updates) jobs.get(jobId).priority = key;
+      let syncedWaiters = 0;
       for (const lane of lanes.values()) {
         for (const w of lane?.waiters ?? []) {
-          const u = updates.get(w?.jobId);
-          if (u && w.priority === u.old) { w.priority = u.key; stats.waitersUpdated++; }
+          if (!w || typeof w.priority !== 'string' || w.priority === '') continue;
+          const target = jobs.get(w.jobId)?.priority;
+          if (typeof target === 'string' && target !== '' && w.priority !== target) {
+            w.priority = target;
+            syncedWaiters++;
+            stats.waitersUpdated++;
+          }
         }
       }
+      if (!updates.size && !syncedWaiters) return 0;
       stats.changes += updates.size;
       try { const pumped = wake(); if (pumped && typeof pumped.catch === 'function') pumped.catch(() => {}); }
       catch { /* Pumps also run on the next scheduler event. */ }
@@ -117,4 +132,4 @@ function createJobPriority({ getJobs, getLanes, progress, getDb, wake = () => {}
   return { tick, start, stop, keyFor, stats };
 }
 
-module.exports = { createJobPriority, rankKey, phaseFraction, isShort, TIERS, EARLY_TIERS };
+module.exports = { createJobPriority, rankKey, phaseFraction, effectiveBasis, isShort, TIERS, EARLY_TIERS };

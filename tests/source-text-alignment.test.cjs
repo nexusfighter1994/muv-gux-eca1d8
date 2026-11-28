@@ -100,3 +100,11 @@ test('worker deadlines and mid-flight cancellation release capacity exactly once
   }
   assert.equal((await repairSourceTimeline(fixture())).length, 5);
 });
+test('first chunk needs no text anchor (23.11. 96339c05: transcript heard the first two characters differently)', async () => {
+  const f = fixture();
+  f.words = f.words.map((w, i) => (i < 2 ? { ...w, text: i === 0 ? '太' : '陽' } : w));
+  const repaired = await repairSourceTimeline(f);
+  const cuts = partition(repaired, f.durationSeconds);
+  assert.equal(cuts.length, 5);
+  assert.equal(cuts[0].start_time, 0);
+});

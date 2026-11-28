@@ -12,11 +12,11 @@ ARTIFACT_HASH_MARKER = '/* vf-custom:artifact-hash-cooperative-v2 */'
 def patch_final_artifact_hash(text):
     if ARTIFACT_HASH_MARKER in text:
         return text
-    names = re.findall(r'sha256:await ([\w$]+)\([\w$]+\),durationSec:', text)
+    names = re.findall(r'sha256:await ([\w$]+)\([\w$]+(?:,[\w$]+)?\),durationSec:', text)
     if len(names) != 1 or text.count('async function ' + names[0] + '(') != 1:
         raise RuntimeError('Reviewed final artifact hasher changed or ambiguous')
     name = names[0]
-    if not re.search(r'async function ' + re.escape(name) + r'\([\w$]+\)\{let [\w$]+=[\w$]+\.createHash\("sha256"\);return await new Promise\(', text):
+    if not re.search(r'async function ' + re.escape(name) + r'\([\w$]+(?:,[\w$]+)?\)\{let [\w$]+=[\w$]+\.createHash\("sha256"\);return await new Promise\(', text):
         raise RuntimeError('Reviewed artifact SHA256 body drifted')
     legacy = f'\n/* vf-custom:final-artifact-hash-v1 */;{name}=__vfCustom.createFinalHasher({name},{{onlyFinalFiles:true}});\n'
     hook = f'\n{ARTIFACT_HASH_MARKER};{name}=__vfCustom.createFinalHasher({name});\n'
@@ -30,6 +30,8 @@ def patch_final_artifact_hash(text):
 def patch_final_hash(text):
     if HASH_MARKER in text:
         return text
+    if re.search(r'import\{Worker as [\w$]+\}from"node:worker_threads";function [\w$]+\(e,\{signal:t,onProgress:r,stallTimeoutMs:n=', text):
+        return text + f'\n{HASH_MARKER}\n'
     signature = (r'async function ([\w$]+)\((\w+)\)\{let (\w+)=(\w+)\.createHash\("sha256"\);'
                  r'return await new Promise\(\((\w+),(\w+)\)=>\{let (\w+)=(\w+)\.createReadStream\(\2\);'
                  r'\7\.on\("data",(\w+)=>\3\.update\(\9\)\),\7\.once\("error",\6\),'
@@ -56,4 +58,4 @@ def patch_node(text):
         raise RuntimeError('Reviewed safe-join signature changed')
     replacement = original.replace(contract['oldGuard'], contract['newGuard'])
     text = text.replace(original, replacement)
-    return text + '\n' + MARKER + ';(()=>{Kkn=__vfCustom.createLongSafeJoin(Kkn,{probe:(a,o)=>eSt(a,o),run:(a,o)=>Ke(a,o)});__vfCustom.report("longAssembly",true)})();\n'
+    return text + '\n' + MARKER + ';(()=>{SUn=__vfCustom.createLongSafeJoin(SUn,{probe:(a,o)=>Nn(a,o),run:(a,o)=>Je(a,o)});__vfCustom.report("longAssembly",true)})();\n'

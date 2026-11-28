@@ -76,6 +76,7 @@ REQUIRED_HOOKS = (
     "node.podRescue",
     "node.oversizeChunk",
     "node.podOverflow",
+    "node.thumbnailGuard",
     "ui.openaiImages",
     "render.infographicTimeline",
 )

@@ -1,17 +1,17 @@
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const {timelineCueV2}=require('./semantic-cue.cjs'),{patchTimeline}=require('./candidate.cjs');
 const hash=s=>crypto.createHash('sha256').update(s).digest('hex');
-const CHILD='6db6c25c54b16cf00948d2dfc35e79c38e960582abd0a93a30016be5f362cc38',TS='ed37a1ddeb2924de32aff47ecf2abf76c6bae0f5aab9230fe3d8f2201e21d887',SHARED='366ef88e5cc1533e5ce88e7d14b88b28b0dd10337eb029b7dcef2c184d39f802';
+const CHILD='1e5ff1e46e4835a8c86b597b03688da3fbfb57fa95cd9f69d6174fedbafdeb3b',TS='eca0b7b15d2eb41b96bebf0c1da336af0b7209de2ae72a95519c4993cc753a82',SHARED='5735870c05d691fdb23b3eacb9a265747fcf335f0dfff9d39977ddc8d2ae8a18';
 function prepareChild({bundle,child,template,shared}){
  if(hash(child)!==CHILD||hash(template)!==TS)throw Error('Child/template hash fence failed');
  let pure='';
- for(const [name,expected] of [['a1e','c5914012c3b8167c90017085fd253e02023d2c1f18bbf8205693e054369e8d52'],['l1e','7faa1eba47bb4b42ac6bd157270f8488a9937c0eeab30741eee814b5d0bd8f17']]){
+ for(const [name,expected] of [['RW','e4a803f8c6d5ff2b2efbded0ba001289656804ecde23faee8232e98ead10d962'],['USe','b12e189d1813fde5eaf76af5ab9cd84a3ae37ddd8eaeae1dcd10ab4ea6787028']]){
   const a=bundle.indexOf('function '+name+'('),b=bundle.indexOf('function ',a+10),fn=bundle.slice(a,b);
   if(a<0||b<0||hash(fn)!==expected)throw Error('Native numeric helper hash fence failed');pure+=fn+'\n';
  }
  const recovery=fs.readFileSync(path.join(__dirname,'shared/spokenText.js'),'utf8');
  if(hash(recovery)!==SHARED||(shared!=null&&hash(shared)!==SHARED))throw Error('Shared module hash fence failed');
- const helper=pure+timelineCueV2.toString()+`\nexport function applyTimelineChild({compositionId,inputProps,fps,frames}) {\n if(compositionId!=='Timeline'||!Array.isArray(inputProps?.spoken_text_words)||!inputProps.spoken_text_words.length||!Number.isFinite(fps)||!(fps>0)||!Number.isFinite(frames)||!(frames>0))return inputProps;\n const spoken_cue=timelineCueV2({data:inputProps,segment:{start_s:0,duration_sec:frames/fps},words:inputProps.spoken_text_words},l1e);\n return {...inputProps,spoken_cue};\n}\n`;
+ const helper=pure+timelineCueV2.toString()+`\nexport function applyTimelineChild({compositionId,inputProps,fps,frames}) {\n if(compositionId!=='Timeline'||!Array.isArray(inputProps?.spoken_text_words)||!inputProps.spoken_text_words.length||!Number.isFinite(fps)||!(fps>0)||!Number.isFinite(frames)||!(frames>0))return inputProps;\n const spoken_cue=timelineCueV2({data:inputProps,segment:{start_s:0,duration_sec:frames/fps},words:inputProps.spoken_text_words},USe);\n return {...inputProps,spoken_cue};\n}\n`;
  const anchor='  if (inputProps.background_url == null && inputProps.background_video_url != null) {';
  if(child.split(anchor).length!==2)throw Error('Child parse hook drift');
  const childAfter=child.replace('import { bundle } from "@remotion/bundler";','import { applyTimelineChild } from "./timeline-semantic-cue-v2.mjs";\nimport { bundle } from "@remotion/bundler";').replace(anchor,'  inputProps = applyTimelineChild({ compositionId, inputProps, fps, frames });\n\n'+anchor);

@@ -68,13 +68,13 @@ test('chain: DeepSeek copy on the configured key runs after DeepSeek and before 
   const ds = { provider: 'surplus', id: 'surplus', model: 'deepseek-v4.1-flash', effort: 'high' };
   const luna = { provider: 'surplus', id: 'surplus', model: 'gpt-5.6-luna', effort: 'medium' };
   const chain = [{ provider: 'cli-proxy', model: 'x' }, ds, luna, { provider: 'openrouter', model: 'y' }];
-  const out = withConfiguredKeyRound(chain, { hasKey: () => true });
+  const out = withConfiguredKeyRound(chain, { hasKey: () => true, hasDs1017: () => false, hasThird: () => false, hasFourth: () => false, hasFifth: () => false });
   assert.deepEqual(out.map(l => `${l.model}${l.surplusKey ? '@' + l.surplusKey : ''}`),
     ['x', 'deepseek-v4.1-flash', 'deepseek-v4.1-flash@configured', 'gpt-5.6-luna', 'y']);
   assert.equal(out[2].effort, 'high');
-  assert.equal(withConfiguredKeyRound(out, { hasKey: () => true }), out);
-  assert.equal(withConfiguredKeyRound(chain, { hasKey: () => false }), chain);
-  assert.equal(withConfiguredKeyRound([luna], { hasKey: () => true }).length, 1);
+  assert.equal(withConfiguredKeyRound(out, { hasKey: () => true, hasDs1017: () => false, hasThird: () => false, hasFourth: () => false, hasFifth: () => false }), out);
+  assert.equal(withConfiguredKeyRound(chain, { hasKey: () => false, hasDs1017: () => false, hasThird: () => false, hasFourth: () => false, hasFifth: () => false }), chain);
+  assert.equal(withConfiguredKeyRound([luna], { hasKey: () => true, hasDs1017: () => false, hasThird: () => false, hasFourth: () => false, hasFifth: () => false }).length, 1);
 });
 test('chain builder wrapper and request wrapper upgrade from v1 without double wrapping', () => {
   const builder = wrapChainBuilder(chain => chain);

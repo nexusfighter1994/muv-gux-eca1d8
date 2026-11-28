@@ -224,6 +224,18 @@ function reenableRender(pods, cfg, reprobe, seen, now = Date.now()) {
 // - replace: the worst ready pod gives less than replaceRatio of the best offer's work per dollar -> start the better
 //   one (spend without the worst pod must stay in budget); once a newer pod is ready, the worst one drains.
 // - scale down: no work waits and the free slots cover the worst pod for scaleDownMin -> it drains.
+// Work that waits for a pod (23.11.). Since the pod overflow v2 (22.11.) sends every b-roll trim to the local lane
+// at once while no pod is ready, nothing waits in the pool queue on a pure ffmpeg jam, and the planner never started
+// a pod: the owner's trigger "pod on at ffmpeg queue >= 2000" switched the pool on (16:06Z) but no pod came.
+// While no pod is ready, booting or being created, the trims the overflow keeps local count as waiting work again,
+// as they did before (they waited for the pod then). With a pod live they are not counted (the pod is full or the
+// overflow is Home's share), so a second pod still needs real pool or rescue waiters.
+function podDemand({ poolWaiters = 0, rescueWaiting = 0, overflowLocal = 0, pods = [], spinups = 0 } = {}) {
+  const live = (pods || []).some(p => p && (p.state === 'ready' || p.state === 'booting'));
+  const base = (Number(poolWaiters) || 0) + (Number(rescueWaiting) || 0);
+  return live || (Number(spinups) || 0) > 0 ? base : base + Math.max(0, Number(overflowLocal) || 0);
+}
+
 function planPods(snap, cfg, state) {
   const { pods = [], waiting = 0, offers = [], now = Date.now(), cpu = POD_CPU, learn = LEARN } = snap;
   const live = pods.filter(p => p && (p.state === 'ready' || p.state === 'booting'));
@@ -335,6 +347,32 @@ function wrapKt(orig, read, stats) {
       if (method === 'DELETE' && id && !id.includes('/')) {
         stats.v2delete++;
         return orig.call(this, `${V2}/${id}`, { ...opts });
+      }
+    }
+    // 2026.11.27 native REST v2 direct calls: preserve vCPU tier/env enrichment & POD_CPU tracking
+    if (cfg.enabled && typeof url === 'string' && url.startsWith(V2)) {
+      const method = String((opts && opts.method) || 'GET').toUpperCase();
+      const id = url.slice(V2.length).replace(/^\//, '');
+      const trackCpu = r => {
+        if (r && r.id) {
+          const vcpu = Number((r.gpu && r.gpu.vcpuCount) ?? r.vcpuCount);
+          if (Number.isFinite(vcpu) && vcpu > 0) POD_CPU.set(r.id, vcpu);
+        }
+        return r;
+      };
+      if (method === 'POST' && !id && opts.json && opts.json.gpu) {
+        stats.v2create++;
+        const j = opts.json;
+        const tier = tierFor(j.gpu.id, j.cloud);
+        const minVcpu = Math.max(Number(cfg.minVcpuPerGpu) || 4, Number(j.gpu.minVcpuCountPerGpu) || 0, Number(tier) || 0);
+        const gpu = { ...j.gpu, minVcpuCountPerGpu: minVcpu };
+        if (Array.isArray(cfg.allowedCudaVersions) && cfg.allowedCudaVersions.length) gpu.allowedCudaVersions = cfg.allowedCudaVersions;
+        const nextJson = { ...j, gpu, env: { ...(j.env || {}), ...(cfg.podEnv || {}) } };
+        return Promise.resolve(orig.call(this, url, { ...opts, json: nextJson })).then(trackCpu);
+      }
+      if (method === 'GET' && id && !id.includes('/')) {
+        stats.v2get++;
+        return Promise.resolve(orig.call(this, url, opts)).then(trackCpu);
       }
     }
     const res = orig.call(this, url, opts);
@@ -544,30 +582,64 @@ function orderOffers(list, cfg, learn = LEARN) {
     || a.i - b.i).map(e => e.x);
 }
 
+// 24.11. owner: "eine schwächere haben wir ja gesagt soll er automatisch auswählen nach 5 min wenn keine gute da ist
+// einfach die billigste die drinnen ist". A good GPU has >= goodMinVramGb (16 GB). While one fits the budget, only good
+// ones are offered (best value first). When none has fit for fallbackAfterMin (5 min), the cheapest offer that fits is
+// taken. Until then nothing is offered (the start waits). The planner resets the wait when no work waits for a pod.
+const GOOD_STATE = globalThis.__vfRunpodGoodState || (globalThis.__vfRunpodGoodState = { noGoodSince: null, mode: null });
+function goodOrCheapest(list, cfg, state = GOOD_STATE, now = Date.now()) {
+  const goodMin = Number(cfg.goodMinVramGb) > 0 ? Number(cfg.goodMinVramGb) : 16;
+  const afterMin = cfg.fallbackAfterMin === undefined || cfg.fallbackAfterMin === null || !(Number(cfg.fallbackAfterMin) >= 0) ? 5 : Number(cfg.fallbackAfterMin);
+  const all = list || [];
+  const good = all.filter(x => Number(x && x.memoryInGb) >= goodMin);
+  if (good.length) { state.noGoodSince = null; state.mode = 'good'; return good; }
+  if (!all.length) { state.mode = 'none'; return []; }
+  if (!state.noGoodSince) state.noGoodSince = now;
+  if (now - state.noGoodSince >= afterMin * 60000) {
+    state.mode = 'cheapest';
+    return all.map((x, i) => ({ x, i })).sort((a, b) => (Number(a.x.price) - Number(b.x.price)) || a.i - b.i).map(e => e.x);
+  }
+  state.mode = 'waiting';
+  return [];
+}
+
 function wrapGpuList(orig, read, gql, getPods) {
   const wrapped = async function vfRunpodGpuList(...args) {
-    const list = await orig.apply(this, args);
+    const raw = await orig.apply(this, args);
+    const isObj = raw && !Array.isArray(raw) && Array.isArray(raw.available);
+    const list = isObj ? raw.available : raw;
     const cfg = read();
-    if (!cfg.enabled) return list;
+    if (!cfg.enabled) return raw;
     let offers = list;
     if (cfg.gpuPick === 'value' && cfg.liveVcpu !== false && typeof gql === 'function') {
-      const settings = (args[0] && args[0].settings) || {};
+      const settings = (args[0] && args[0].settings) || args[0] || {};
       const cap = Number(settings.maxFfmpegHourlyPrice) > 0 ? Number(settings.maxFfmpegHourlyPrice) : Infinity;
       const map = await refreshVcpu(gql, cfg);
       offers = enrichOffers(list, cfg, map, cap);
       for (const x of offers) if (x.vcpuTier) VCPU.tiers.set(`${x.id}|${String(x.cloudType).toUpperCase()}`, x.vcpuTier);
     }
     const ordered = orderOffers(offers, cfg);
-    globalThis.__vfRunpodOffers = { at: Date.now(), list: ordered };
     // The stock create loop walks down this list when an offer has no capacity. 13:57Z: the $0.25 offer failed and
     // it took a $0.69 one, above the budget. It only gets offers that fit the room left in maxHourlySpend.
     const max = Number(cfg.maxHourlySpend);
+    let fitting = ordered;
     if (cfg.podScaling !== false && max > 0 && typeof getPods === 'function') {
       let spend = 0;
       try { for (const p of getPods() || []) if (p && (p.state === 'ready' || p.state === 'booting')) spend += Number(p.costPerHr) || 0; } catch { spend = 0; }
-      return ordered.filter(x => spend + Number(x.price) <= max + 1e-9);
+      fitting = ordered.filter(x => spend + Number(x.price) <= max + 1e-9);
     }
-    return ordered;
+    // Good-or-cheapest decides on what fits the budget; planning keeps seeing every offer of the chosen kind.
+    if (cfg.goodFallback === false) {
+      globalThis.__vfRunpodOffers = { at: Date.now(), list: ordered, mode: 'off', fitting: fitting.length };
+      return isObj ? { ...raw, available: fitting } : fitting;
+    }
+    const chosen = goodOrCheapest(fitting, cfg);
+    const goodMin = Number(cfg.goodMinVramGb) > 0 ? Number(cfg.goodMinVramGb) : 16;
+    const mode = GOOD_STATE.mode;
+    const planning = mode === 'good' ? ordered.filter(x => Number(x.memoryInGb) >= goodMin)
+      : mode === 'cheapest' ? ordered.map((x, i) => ({ x, i })).sort((a, b) => (Number(a.x.price) - Number(b.x.price)) || a.i - b.i).map(e => e.x) : [];
+    globalThis.__vfRunpodOffers = { at: Date.now(), list: planning, mode, fitting: fitting.length, noGoodSince: GOOD_STATE.noGoodSince };
+    return isObj ? { ...raw, available: chosen } : chosen;
   };
   wrapped.__vfOrig = orig;
   return wrapped;
@@ -731,13 +803,17 @@ function createController(native, read, stats, log, now = () => Date.now()) {
     }
     const cache = globalThis.__vfRunpodOffers;
     const t = now();
-    if ((!cache || t - cache.at > 5 * 60000) && t - plan.offersAskedAt > 5 * 60000 && typeof native.getGpuList === 'function') {
+    const refreshOffers = () => {
       plan.offersAskedAt = t;
-      Promise.resolve().then(() => native.getGpuList()({ settings: native.settings() })).catch(e => { stats.offerError = String((e && e.message) || e); });
-    }
+      Promise.resolve().then(() => (typeof native.fetchOffers === 'function' ? native.fetchOffers(native.settings()) : native.getGpuList()({ settings: native.settings() }))).catch(e => { stats.offerError = String((e && e.message) || e); });
+    };
+    if ((!cache || t - cache.at > 5 * 60000) && t - plan.offersAskedAt > 5 * 60000 && typeof native.getGpuList === 'function') refreshOffers();
     let rescueWaiting = 0;
     try { rescueWaiting = Number(globalThis.__vfPodRescue && globalThis.__vfPodRescue.stats().waiting) || 0; } catch { rescueWaiting = 0; }
-    const waiting = (pool.waiters || []).length + rescueWaiting;
+    let overflowLocal = 0;
+    try { overflowLocal = Number(globalThis.__vfPodOverflow && globalThis.__vfPodOverflow.stats && globalThis.__vfPodOverflow.stats.localInFlight) || 0; } catch { overflowLocal = 0; }
+    const spinupsNow = (pool.spinups && pool.spinups.size) || 0;
+    const waiting = podDemand({ poolWaiters: (pool.waiters || []).length, rescueWaiting, overflowLocal, pods, spinups: spinupsNow });
     // A create in progress = a spin-up without a booting pod yet. The stock boot loop of a pod that was stopped
     // while booting keeps its spin-up entry until the boot timeout (14:00Z: 27 min of "creating", no new pod);
     // those are counted out.
@@ -745,6 +821,25 @@ function createController(native, read, stats, log, now = () => Date.now()) {
     const spinups = (pool.spinups && pool.spinups.size) || 0;
     const creating = Math.max(0, spinups - pods.filter(p => p && p.state === 'booting').length - plan.stale.length);
     const decision = planPods({ pods, waiting, offers: (cache && cache.list) || [], now: t, spinning: creating > 0 }, cfg, plan);
+    // Good-or-cheapest (goodOrCheapest): the 5-min wait for a good GPU only counts while work waits for a pod. While it
+    // runs, the offers are asked again every minute so the cheapest one is taken right when the wait is over.
+    const demand = waiting >= (Number(decision.needWaiting) || 8);
+    if (!demand) GOOD_STATE.noGoodSince = null;
+    else if (cache && cache.mode === 'waiting' && typeof native.getGpuList === 'function' && t - plan.offersAskedAt > 60000) refreshOffers();
+    decision.offerMode = cache ? cache.mode : null;
+    // 24.11. (owner: "Fix es jetzt"): four scale-ups (05:48, 05:55, 13:27, 14:04Z) never reached a create. The offer came
+    // from a cache up to 5 min old and was gone when the stock spin-up asked RunPod again; the stock code then rejects
+    // its waiters without a log. A start now needs offers at most freshOfferSec (90 s) old; otherwise they are fetched
+    // again at once and the start waits for the next tick.
+    if (decision.spawn) {
+      const freshMs = (Number(cfg.freshOfferSec) > 0 ? Number(cfg.freshOfferSec) : 90) * 1000;
+      if (!cache || t - cache.at > freshMs) {
+        if (typeof native.getGpuList === 'function' && t - plan.offersAskedAt > 20000) refreshOffers();
+        stats.spawnDeferred = (stats.spawnDeferred || 0) + 1;
+        decision.spawn = false;
+        decision.deferred = `offers ${cache ? Math.round((t - cache.at) / 1000) + ' s' : 'missing'} old, refreshed before a start`;
+      }
+    }
     stats.lastPlan = { at: new Date(t).toISOString(), ...decision };
     const target = Math.max(1, pods.length + creating + (decision.spawn ? 1 : 0));
     if (Number(s.maxFfmpegPods) !== target) native.saveSettings({ maxFfmpegPods: target });
@@ -754,6 +849,10 @@ function createController(native, read, stats, log, now = () => Date.now()) {
       const first = (pool.waiters || [])[0];
       let jobId = first && first.jobId;
       if (!jobId && globalThis.__vfPodRescue) jobId = (globalThis.__vfPodRescue.rescue.entries.find(e => !e.done) || {}).jobId;
+      // 23.11.: demand from the pod overflow has no pool waiter; any job waiting in the local ffmpeg lane stands in.
+      if (!jobId && typeof native.lane === 'function') {
+        try { jobId = ((native.lane('ffmpeg') || {}).waiters || []).map(w => w && w.jobId).find(Boolean); } catch { jobId = undefined; }
+      }
       if (jobId) {
         if (typeof native.spin === 'function' && Array.isArray(pool.waiters)) {
           // The stock spin-up only starts a pod while a pool waiter exists. With the fair hand-off the pool queue is
@@ -762,9 +861,28 @@ function createController(native, read, stats, log, now = () => Date.now()) {
           const standIn = { jobId, timer: null, resolve(l) { try { if (l && l.release) l.release(); } catch { /* ignore */ } }, reject() {} };
           const empty = pool.waiters.length === 0;
           if (empty) pool.waiters.push(standIn);
+          const spinupsBefore = pool.spinups instanceof Set ? new Set(pool.spinups) : null;
+          const podsBefore = new Set((pool.pods || []).map(p => p && p.id));
           try { native.spin(jobId); } catch (e) { stats.spinError = String((e && e.message) || e); }
           const i = pool.waiters.indexOf(standIn);
           if (i >= 0) pool.waiters.splice(i, 1);
+          // The outcome is now visible: a start the stock code refused, or a spin-up that ended without a new pod.
+          const spun = spinupsBefore ? [...pool.spinups].find(x => !spinupsBefore.has(x)) : undefined;
+          const offerText = decision.best || 'no offer';
+          if (spinupsBefore && !spun) {
+            stats.lastSpinFail = { at: new Date(t).toISOString(), reason: 'stock spin-up did not start', offer: offerText };
+            log(`pod plan: start refused by the stock spin-up (pods ${(pool.pods || []).length}, spin-ups ${pool.spinups.size}, maxFfmpegPods ${Number((native.settings() || {}).maxFfmpegPods)})`);
+          } else if (spun && typeof spun.then === 'function') {
+            Promise.resolve(spun).then(() => {
+              const added = (pool.pods || []).filter(p => p && !podsBefore.has(p.id));
+              if (added.length) return;
+              const c = globalThis.__vfRunpodOffers;
+              const reason = `spin-up ended without a pod (offer ${offerText}; fresh list ${c ? (c.list || []).length : 0} offer(s): ${c ? (c.list || []).slice(0, 3).map(x => (x.displayName || x.id) + ' $' + x.price).join(', ') : '-'})`;
+              stats.lastSpinFail = { at: new Date().toISOString(), reason, offer: offerText };
+              stats.spinFails = (stats.spinFails || 0) + 1;
+              log(`pod plan: ${reason}`);
+            }, () => {});
+          }
         } else if (typeof native.api === 'function') {
           // The stock spin-up needs a pool waiter: ask the stock acquire directly (the wrapper would answer locally).
           const api = native.api(), acquire = api.acquire.__vfOrig || api.acquire;
@@ -929,4 +1047,4 @@ function createRunpodPool(native, { file = FILE, log = m => console.log(`[vf-run
   return { start, stop, applyPatches, tick: () => controller.tick(), status: () => ({ ...stats, config: read() }) };
 }
 
-module.exports = { createRunpodPool, wrapKt, wrapGpuList, orderOffers, gpuStrength, capPodSlots, reenableRender, planPods, offerValue, podValue, podSlots, wrapRenderFetch, createLearnStore, vramSlots, vcpuQuery, parseVcpu, enrichOffers, refreshVcpu, tierFor, VCPU, wantedWorkloads, POD_CPU, wrapAcquire, createController, createConfigReader, v2CreateBody, v1Shape, DEFAULTS, V1, V2 };
+module.exports = { createRunpodPool, wrapKt, wrapGpuList, goodOrCheapest, GOOD_STATE, orderOffers, gpuStrength, capPodSlots, reenableRender, planPods, podDemand, offerValue, podValue, podSlots, wrapRenderFetch, createLearnStore, vramSlots, vcpuQuery, parseVcpu, enrichOffers, refreshVcpu, tierFor, VCPU, wantedWorkloads, POD_CPU, wrapAcquire, createController, createConfigReader, v2CreateBody, v1Shape, DEFAULTS, V1, V2 };

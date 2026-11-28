@@ -6,6 +6,8 @@ import re
 def patch_node(text):
     marker='/* vf-custom:independent-home-queue-k5 */'
     if marker in text:return patch_direct(text)
+    if 'function Sqr(e,{jobId:t,job:r,checkAbort:n,priority:o,resourceKey:i,taskClass:a,opKey:s,quality:c,signal:l,chunkId:u,segmentId:d,onWait:p})' in text:
+        return patch_20261127_node(text)
     if 'function hQr(e,{jobId:t,priority:r,resourceKey:n,opKey:o,quality:i,signal:s})' in text:
         return patch_current_node(text)
     for previous in ('/* vf-custom:independent-home-queue-v1 */','/* vf-custom:independent-home-queue-v2 */','/* vf-custom:independent-home-queue-k3 */','/* vf-custom:independent-home-queue-v4 */'):
@@ -48,7 +50,7 @@ def patch_node(text):
 
 def home_hook():
     marker='/* vf-custom:independent-home-queue-k5 */'
-    return (marker+";(()=>{if(!(__vfCustom.modEnabled('homeQueue')&&__vfCustom.modEnabled('homeFfmpeg'))&&!__vfCustom.modEnabled('homeSiglip'))return;let timer;const connect=()=>{if(!globalThis.__vfCustomApp)return;"
+    return (marker+";(()=>{if(!(__vfCustom.modEnabled('homeQueue')&&__vfCustom.modEnabled('homeFfmpeg'))&&!__vfCustom.modEnabled('homeSiglip'))return;let timer;const connect=()=>{if(!globalThis.__vfCustomApp||typeof globalThis.__vfSchedulerLane!=='function')return;"
           'try{k7=__vfCustom.wrapHomeRamEstimate(k7);__vfCustom.installHomeAdmission({scheduler:Oe,getState:()=>bJ("ffmpeg"),'
           'getContext:()=>P4e.getStore(),claim:w=>QCi("ffmpeg",bJ("ffmpeg"),w),'
           'runIndependent:fn=>__vfCustom.withoutHomeFfmpegLane(()=>P4e.getStore(),(context,run)=>P4e.run(context,run),fn),'
@@ -64,6 +66,65 @@ def home_hook():
           'clearInterval(timer)}'
           'catch(e){__vfCustom.report("homeQueue",false,String(e))}};'
           'timer=setInterval(connect,500);timer.unref();connect()})();\n')
+
+
+
+def patch_20261127_node(text):
+    """Adapt the reviewed 2026.11.27.14 scheduler without replacing its native logic."""
+    def replace_once(old, new):
+        nonlocal text
+        if text.count(old) != 1:
+            raise RuntimeError('2026.11.27 Home hook fingerprint changed: ' + old[:100])
+        text = text.replace(old, new, 1)
+
+    bindings = {'Oe':'$e', 'k7':'OJ', 'bJ':'FZ', 'P4e':'OZ', 'QCi':'P5i', 'B4e':'j4',
+                't8r':'$Z', 'co':'Kn', 'oAt':'z1t', 'Q6r':'YQr', 'F4e':'_5e',
+                'cv':'Xv', 'Iy':'bm', 'F1n':'G6n'}
+    signatures = [
+        'function OJ({resourceKey:e,opKey:t=null,quality:r=null,jobId:n=null}={})',
+        'function FZ(e){let t=lI.get(e);',
+        'function P5i(e,t,r,{boosted:n=!1,oneOffPass:o=!1,finishingBoost:i=!1}={})',
+        'function j4(e,t,r,n=e,o=T5e(t),i=!1)',
+        'async function $Z(e,t,r,n=e,o=!1,i=!1,a,s=!1)',
+        'function z1t(e,t,{timeoutMs:r=H1t,signal:n,chunkIndex:o,onSpawn:i}={})',
+        'function YQr(){return process.env.VIDFORGE_FFMPEG_PATH||"ffmpeg"}',
+    ]
+    for signature in signatures:
+        if text.count(signature) != 1:
+            raise RuntimeError('2026.11.27 native binding missing: ' + signature)
+    embed = re.findall(r'async function ([\w$]+)\(\{query:e,extraQueries:t=\[\],negativeQueries:r=\[\],shots:n,deadlineTs:o,signal:i\}\)', text)
+    if len(embed) != 1:
+        raise RuntimeError('2026.11.27 native embedder changed')
+    bindings['F1n'] = embed[0]
+
+    head = 'function Sqr(e,{jobId:t,job:r,checkAbort:n,priority:o,resourceKey:i,taskClass:a,opKey:s,quality:c,signal:l,chunkId:u,segmentId:d,onWait:p})'
+    replace_once(head, head.replace('onWait:p})', 'onWait:p,homeKind=null})'))
+    replace_once('quality:c,queuedAtMs:', 'quality:c,homeKind,queuedAtMs:')
+    replace_once('deadlineTs:rt,signal:ft})}))),Be=G?String(n||"")',
+                 'deadlineTs:rt,signal:ft})}),{homeKind:"video-trim",operation:"fflow-video-trim",signal:ft})),Be=G?String(n||"")')
+    old_norm = 'c.toFixed(3),"-movflags","+faststart",t],{timeoutMs:18e4})),!0}async function eio('
+    replace_once(old_norm, 'c.toFixed(3),"-movflags","+faststart",t],{timeoutMs:18e4}),{homeKind:__vfCustom.canHomeNormalizeFilter(r)?"video-normalize":null,operation:"home-broll-normalize"}),!0}async function eio(')
+    replace_once('boosted:!!S?.boosted,oneOffPass:!!S?.oneOffPass,finishingBoost:!!S?.finishingBoost,cooldownProbe:!!S?.cooldownProbe',
+                 'boosted:S?.homeScope||!!S?.boosted,oneOffPass:!!S?.oneOffPass,finishingBoost:!!S?.finishingBoost,cooldownProbe:!!S?.cooldownProbe')
+    replace_once('F=_5e({lane:s,resourceKey:a,',
+                 'F=_5e({lane:s,resourceKey:T.boosted&&typeof T.boosted==="object"?"ffmpegHome":a,')
+    # 2026.11.27 wraps F.run(()=>r(z)), hiding the native callback string from setSlotMeasurer classifiers
+    # (homeSiglip, homeOcr, homeCamera, homeDirect, homeLibraryTrim, homeScenes). Preserve exact callback identity.
+    replace_once('G=z=>F?F.run(()=>r(z)):r(z)',
+                 'G=z=>F?F.run(r.length===0?r:Object.assign(()=>r(z),{toString:()=>String(r),__vfOrigCb:r})):r(z)')
+    # 2026.11.27 upstream perf bug: B5i() calls O5i() -> checkAbort() -> UMo() -> L.prepare("SELECT ...").get(e)
+    # on EVERY waiter (500+) on EVERY drain, saturating the single Node thread at 110% CPU & stalling /api/health.
+    # Cache the prepared statement + 150ms TTL for status==="running" only (cancel/pause never cached) + dedupe O5i.
+    replace_once('function UMo(e){return L.prepare("SELECT status, completed_at, updated_at FROM queue_jobs WHERE id = ?").get(e)??null}',
+                 'let _vfUmoStmt=null,_vfUmoCache=new Map;function UMo(e){let t=Date.now(),r=_vfUmoCache.get(e);if(r&&t-r.at<150)return r.v;let n=(_vfUmoStmt||(_vfUmoStmt=L.prepare("SELECT status, completed_at, updated_at FROM queue_jobs WHERE id = ?"))).get(e)??null;if(n?.status==="running"){_vfUmoCache.size>512&&_vfUmoCache.clear();_vfUmoCache.set(e,{at:t,v:n})}else _vfUmoCache.delete(e);return n}')
+    replace_once('function O5i(e){for(let t of[...e.waiters])hbe(e,t)}',
+                 'function O5i(e){let r=new Set;for(let t of[...e.waiters]){if(t.checkAbort&&r.has(t.checkAbort))continue;if(!hbe(e,t)&&t.checkAbort)r.add(t.checkAbort)}}')
+    replace_once('onWait:n?.onWait})}finally{w()}let C=new AbortController,T={lane:',
+                 'onWait:n?.onWait,homeKind:v.homeKind||null})}finally{w()}let C=new AbortController,T={lane:')
+    hook = patch_direct(home_hook())
+    hook = re.sub(r'\b(?:' + '|'.join(map(re.escape, bindings)) + r')\b',
+                  lambda m: bindings[m.group(0)], hook)
+    return text + '\n' + hook
 
 
 def patch_current_node(text):

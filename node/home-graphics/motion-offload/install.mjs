@@ -1,30 +1,33 @@
 import crypto from 'node:crypto';
-const stockSha='1681d6415fae0d2ab42cfc453b3c383c9484718bde1c48a7673aefd8d5469dec';
+const stockSha='b97d19b5e9f8344624b498ba4bba7a4d3a5a8e311143f1cd327473ced8b3f5fe';
 const hash=value=>crypto.createHash('sha256').update(value).digest('hex');
 const leaseAnchors=[
-  'function w8(){return skr.getStore()?.jobId||null}',
-  'function YL(e){return e==="fflow"?"ffmpeg":jRi.has(e)?"render":e}',
-  'cl=()=>aSr.getStore()', 'S0e=new iQr', 'af=new Map',
-  'isJobAborted:SNi', 'function SNi(e){return hb.has(e)}',
-  'A={lane:s,jobId:e,resourceKey:i,priority:b,boosted:!!y?.boosted,cooldownProbe:!!y?.cooldownProbe,opKey:m.segmentType||null,quality:m.quality||null,signal:a,parked:!1,released:!1}',
-  'R.set(s,A);let N=C?()=>C.run(r):r,M=await S0e.run({jobId:e,lanes:I,leases:R},N)',
+  "function tI(){return fQr.getStore()?.jobId||null}",
+  "function U4(e){return e===\"fflow\"?\"ffmpeg\":h5i.has(e)?\"render\":e}",
+  "Rn=()=>MCr.getStore()",
+  "OZ=new hqr",
+  "Ks=new Map",
+  "isJobAborted:b3i",
+  "function b3i(e){return wg.has(e)}",
+  "T={lane:s,jobId:e,job:c,scoring:s===\"vision\"||v.scoring===!0,checkAbort:u,resourceKey:a,priority:E,boosted:!!S?.boosted,oneOffPass:!!S?.oneOffPass,finishingBoost:!!S?.finishingBoost,cooldownProbe:!!S?.cooldownProbe,opKey:v.segmentType||null,quality:v.quality||null,signal:AbortSignal.any([p,Rn(),C.signal].filter(Boolean)),controller:C,closed:!1,chunkId:v.chunkId,segmentId:v.segmentId,parked:!1,released:!1}",
+  "W=await OZ.run({jobId:e,lanes:M,leases:B},"
 ];
 const boundaries=[
-  {start:'async function bYn(',end:'async function yYn(',
-    sha:'4638e94e0fad7beb5d5be85e80ddadfbf544dca81e6e84ad0fadc87c835e2816',
-    from:'await t.render({compositionHtml:w_e(n.html,o)',
-    to:'await __vfMotion.render(t.render.bind(t),{jobId:r,licensedJobId:w8(),getScope:()=>S0e.getStore(),lane:YL("frameshift"),checkAbort:()=>af.get(r)?.checkAbort?.(),isAborted:()=>e.isJobAborted(r),outerSignal:cl(),duration:o},{compositionHtml:w_e(n.html,o)'},
-  {start:'async function h1e(',end:'function nBn(',
-    sha:'f0803e4b1d719a7bbb8e4c34a2a1302ecc65154601ce93f9feaecbcc6ecdfb87',
-    from:'await e.frameshift.render({compositionHtml:tBn(t)',
-    to:'await __vfMotion.renderOverlay(e.frameshift.render.bind(e.frameshift),{kind:"frameshift-alpha-v1",jobId:S0e.getStore()?.jobId,licensedJobId:w8(),getLicensedJobId:()=>w8(),getScope:()=>S0e.getStore(),lane:YL("frameshift"),checkAbort:()=>af.get(S0e.getStore()?.jobId)?.checkAbort?.(),isAborted:()=>Oe.isJobAborted(S0e.getStore()?.jobId),outerSignal:cl()},{compositionHtml:tBn(t)'},
+  {start:'async function rho(',end:"function i1s(",
+    sha:'b7c0aae4a0c7a881698c4375602652ba8258d2b2e7e1f4e424a61eb99b4a9f26',
+    from:'await t.render({compositionHtml:Y2e(n.html,o)',
+    to:'await __vfMotion.render(t.render.bind(t),{jobId:r,licensedJobId:tI(),getScope:()=>OZ.getStore(),lane:U4("frameshift"),checkAbort:()=>Ks.get(r)?.checkAbort?.(),isAborted:()=>e.isJobAborted(r),outerSignal:Rn(),duration:o},{compositionHtml:Y2e(n.html,o)'},
+  {start:'async function GSe(',end:"function iXn(",
+    sha:'a8da78e80265d4b002a79af5007649667ff234c0933faa0a5d46253edd8b97a0',
+    from:'await e.frameshift.render({compositionHtml:rXn(t)',
+    to:'await __vfMotion.renderOverlay(e.frameshift.render.bind(e.frameshift),{kind:"frameshift-alpha-v1",jobId:OZ.getStore()?.jobId,licensedJobId:tI(),getLicensedJobId:()=>tI(),getScope:()=>OZ.getStore(),lane:U4("frameshift"),checkAbort:()=>Ks.get(OZ.getStore()?.jobId)?.checkAbort?.(),isAborted:()=>$e.isJobAborted(OZ.getStore()?.jobId),outerSignal:Rn()},{compositionHtml:rXn(t)'},
 ];
 
 export function patchBundle(source,modulePath){
   if(typeof source!=='string'||typeof modulePath!=='string'||!modulePath)throw Error('native boundary changed');
   for(const anchor of leaseAnchors){
     if(source.split(anchor).length===2)continue;
-    const owned=anchor.replace('boosted:!!y?.boosted,','boosted:y?.homeScope||!!y?.boosted,');
+    const owned=anchor.replace('boosted:!!S?.boosted,','boosted:S?.homeScope||!!S?.boosted,');
     if(owned!==anchor&&source.split(anchor).length===1&&source.split(owned).length===2
       &&source.split('/* vf-custom:independent-home-queue-k5 */').length===2)continue;
     throw Error('native lease anchors changed: '+anchor);
@@ -48,7 +51,6 @@ export function patchBundle(source,modulePath){
     if(installed&&boundary===boundaries[0]&&!bound)throw Error('opaque Motion hook drift');
     result=result.slice(0,start)+original.replace(boundary.from,boundary.to)+result.slice(end);
   }
-  // Installed bundles can contain independent custom hooks; only our exact bodies may change.
   if(installed&&(source.match(/\b__vfMotion\b/g)||[]).length!==1+hookCount)
     throw Error('Motion namespace drift');
   return installed?result:prefix+result;

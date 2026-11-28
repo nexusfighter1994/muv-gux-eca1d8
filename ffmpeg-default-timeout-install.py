@@ -15,7 +15,7 @@ import re
 MARKER = '/* vf-custom:ffmpeg-default-timeout-v1 */'
 NEW_VALUE = '36e4'
 
-PATTERN = re.compile(r'(?P<head>[\w$]+="FFMPEG_TIMEOUT",[\w$]+=3e4,(?P<name>[\w$]+)=)12e4(?P<tail>,)')
+PATTERN = re.compile(r'(?P<head>[\w$]+="FFMPEG_TIMEOUT",[\w$]+=3e4,(?:[\w$]+=12e4,[\w$]+=\d+,[\w$]+=1e3,)?(?P<name>[\w$]+)=)12e4(?P<tail>,)')
 
 
 def patch_node(text):

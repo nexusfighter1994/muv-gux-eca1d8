@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { createRealHeadroomGate, createSettingsReader, VERSION } = require(path.join(__dirname, '../node/real-headroom-gate.cjs'));
+const { createRealHeadroomGate, createSettingsReader, createMemAvailableReader, VERSION, MEMINFO_TTL_MS } = require(path.join(__dirname, '../node/real-headroom-gate.cjs'));
 
 // Real 2026-11-05 04:2x refusal: estimates said full, 27.9 GB were really free.
 const wait = (extra = {}) => ({ reasonKey: 'app_budget', laneKey: 'ffmpeg', resourceKey: 'ffmpeg',
@@ -101,7 +101,6 @@ test('wrapping is idempotent and inner observers stay reachable', () => {
 test('a recently refused render slot is reserved against other lanes until it is admitted', async () => {
   let at = 1000, free = 18000;
   const { wrapped } = gate(() => refuse({ availableMb: free, pendingMb: 0 }), { now: () => at, available: () => free });
-  // render needs 3000: 18000-3000 = 15000 >= 12288 -> admitted; make it fail first with less free RAM
   free = 15000;
   assert.equal((await wrapped({ lane: 'render', key: 'frameshift' })).allowed, true);
   free = 14000;
@@ -109,7 +108,6 @@ test('a recently refused render slot is reserved against other lanes until it is
     { now: () => at, available: () => free, settings: on });
   assert.equal((await big({ lane: 'render', key: 'frameshift' })).allowed, false); // 14000-3000 < 12288
   free = 16000;
-  // ffmpeg (2236) alone would fit (16000-2236=13764) but must leave the 3000 MB render slot free
   assert.equal((await big({ lane: 'ffmpeg', key: 'ffmpeg' })).allowed, false);
   assert.equal(big.headroomStats().renderReserved, 1);
   assert.equal((await big({ lane: 'render', key: 'frameshift' })).allowed, true); // 16000-3000 >= 12288
@@ -179,18 +177,15 @@ test('pendingShare from the settings file: bounded, defaults to 1', () => {
   }
 });
 test('live 08:47Z case: 31 GB phantom pending refuses at share 1, admits at 0.5', async () => {
-  // availableNow 33809, real 30000, ffmpeg 3383, pending 31369, floor 8192.
   const live = refuse({ availableMb: 33809, predictedSlotMb: 3383, pendingMb: 31369 });
   const full = () => ({ enabled: true, floorMb: 8192, recentMs: 10000, pendingShare: 1 });
   const half = () => ({ enabled: true, floorMb: 8192, recentMs: 10000, pendingShare: 0.5 });
   assert.equal((await gate(live, { available: () => 30000, settings: full }).wrapped(req)).allowed, false);
-  // 30000 - 3383 - 15684.5 = 10932 >= 8192
   assert.equal((await gate(live, { available: () => 30000, settings: half }).wrapped(req)).allowed, true);
 });
 test('real free RAM still refuses even with a small pendingShare', async () => {
   const live = refuse({ availableMb: 33809, predictedSlotMb: 3383, pendingMb: 31369 });
   const tenth = () => ({ enabled: true, floorMb: 8192, recentMs: 10000, pendingShare: 0.1 });
-  // real 12000: 12000 - 3383 - 3137 = 5480 < 8192
   assert.equal((await gate(live, { available: () => 12000, settings: tenth }).wrapped(req)).allowed, false);
 });
 test('recent overrides still bound a burst when pendingShare is low', async () => {
@@ -199,7 +194,6 @@ test('recent overrides still bound a burst when pendingShare is low', async () =
   const { wrapped } = gate(refuse({ availableMb: 33809, predictedSlotMb: 3383, pendingMb: 0 }), { now: () => at, available: () => 30000, settings: tenth });
   const results = [];
   for (let i = 0; i < 8; i++) results.push((await wrapped(req)).allowed);
-  // 30000 - 3383 - 3383k >= 8192 for k <= 5
   assert.deepEqual(results, [true, true, true, true, true, true, false, false]);
 });
 
@@ -208,7 +202,6 @@ test('v6: render live_headroom refusal is admitted only with renderLiveHeadroom 
   const renderReq = { key: 'frameshift', lane: 'render', jobId: 'j' };
   const flagOn = () => ({ enabled: true, floorMb: 8192, pendingShare: 0.25, renderLiveHeadroom: true });
   const flagOff = () => ({ enabled: true, floorMb: 8192, pendingShare: 0.25, renderLiveHeadroom: false });
-  // 17000 - 2689 - 13900*0.25 = 10836 >= 8192
   const a = gate({ allowed: false, wait: live }, { available: () => 17000, settings: flagOn });
   assert.deepEqual(await a.wrapped(renderReq), { allowed: true });
   assert.equal(a.wrapped.headroomStats().renderLiveOverrides, 1);
@@ -217,7 +210,7 @@ test('v6: render live_headroom refusal is admitted only with renderLiveHeadroom 
   const c = gate({ allowed: false, wait: { ...live, laneKey: 'ffmpeg' } }, { available: () => 17000, settings: flagOn });
   assert.equal((await c.wrapped({ key: 'ffmpeg', lane: 'ffmpeg', jobId: 'j' })).allowed, false);
   const d = gate({ allowed: false, wait: live }, { available: () => 12000, settings: flagOn });
-  assert.equal((await d.wrapped(renderReq)).allowed, false);   // 12000 - 2689 - 3475 = 5836 < 8192
+  assert.equal((await d.wrapped(renderReq)).allowed, false);
 });
 test('v6: settings reader exposes renderLiveHeadroom only when true', () => {
   assert.equal(createSettingsReader({ read: () => JSON.stringify({ renderLiveHeadroom: true }) })().renderLiveHeadroom, true);
@@ -231,8 +224,8 @@ test('v7: renderHoldMs keeps a refused render slot reserved across the render re
   for (const [ms, expected] of [[undefined, true], [60000, false]]) {
     at = 1000; free = 14000;
     const g = mk(ms);
-    assert.equal((await g({ lane: 'render', key: 'frameshift' })).allowed, false);   // 14000-3872 < 10240
-    at += 30000; free = 14500;   // render retries only every ~36 s; ffmpeg (2236) asks in between
+    assert.equal((await g({ lane: 'render', key: 'frameshift' })).allowed, false);
+    at += 30000; free = 14500;
     assert.equal((await g({ lane: 'ffmpeg', key: 'ffmpeg' })).allowed, expected, `hold ${ms}`);
   }
   assert.equal(createSettingsReader({ read: () => '{"renderHoldMs":60000}' })().renderHoldMs, 60000);
@@ -243,12 +236,9 @@ test('v8: renderFloorMb lowers the floor for render slots only', async () => {
   const cfg = rf => () => ({ enabled: true, floorMb: 10240, pendingShare: 0.25, ...(rf ? { renderFloorMb: rf } : {}) });
   const live = { predictedSlotMb: 3872, availableMb: 13500, pendingMb: 5000, reserveMb: 2048 };
   const render = { lane: 'render', key: 'frameshift' }, ffmpeg = { lane: 'ffmpeg', key: 'ffmpeg' };
-  // 13500 - 3872 - 5000*0.25 = 8378: below 10240, above 7168
   assert.equal((await gate(refuse(live), { available: () => 13500, settings: cfg() }).wrapped(render)).allowed, false);
   assert.equal((await gate(refuse(live), { available: () => 13500, settings: cfg(7168) }).wrapped(render)).allowed, true);
-  // ffmpeg keeps floorMb: 13500 - 2236 - 1250 = 10014 < 10240
   assert.equal((await gate(refuse({ ...live, predictedSlotMb: 2236 }), { available: () => 13500, settings: cfg(7168) }).wrapped(ffmpeg)).allowed, false);
-  // real free RAM still decides
   assert.equal((await gate(refuse(live), { available: () => 11000, settings: cfg(7168) }).wrapped(render)).allowed, false);
   assert.equal(createSettingsReader({ read: () => '{"renderFloorMb":7168}' })().renderFloorMb, 7168);
   assert.equal('renderFloorMb' in createSettingsReader({ read: () => '{"renderFloorMb":1000}' })(), false);
@@ -256,16 +246,98 @@ test('v8: renderFloorMb lowers the floor for render slots only', async () => {
 test('v9: hardFloorMb vetoes native grants while real free RAM is below it; off by default', async () => {
   const hard = hf => () => ({ enabled: true, floorMb: 12288, ...(hf ? { hardFloorMb: hf } : {}) });
   const reqC = { key: 'fflowComposition', lane: 'ffmpeg', jobId: 'j' };
-  // native says yes, 6 GB really free, hard floor 8 GB -> refused with a wait object the scheduler can show
   const a = gate(true, { available: () => 6000, settings: hard(8192) });
   const r = await a.wrapped(reqC);
   assert.equal(r.allowed, false); assert.equal(r.wait.reasonKey, 'app_budget'); assert.equal(r.wait.availableMb, 6000);
   assert.equal(a.wrapped.headroomStats().hardKept, 1);
-  // enough free RAM, or no hard floor: native grant passes
   assert.equal(await gate(true, { available: () => 9000, settings: hard(8192) }).wrapped(reqC), true);
   assert.deepEqual(await gate({ allowed: true }, { available: () => 500, settings: hard(0) }).wrapped(reqC), { allowed: true });
-  // unreadable meminfo never blocks
   assert.equal(await gate(true, { available: () => NaN, settings: hard(8192) }).wrapped(reqC), true);
   assert.equal(createSettingsReader({ read: () => '{"hardFloorMb":8192}' })().hardFloorMb, 8192);
   assert.equal('hardFloorMb' in createSettingsReader({ read: () => '{"hardFloorMb":100}' })(), false);
+});
+
+test('v10: 0 MB lanes (clipvault) pass through immediately on app_budget while enforcing hardFloorMb', async () => {
+  const prodCfg = () => ({ enabled: true, floorMb: 9216, recentMs: 60000, pendingShare: 0.25, renderLiveHeadroom: true, hardFloorMb: 8192 });
+  const clipReq = { lane: 'clipvault', key: 'clipvault', jobId: 'j' };
+  // Even when pending is 20 GB and a big render wait is held, 0 MB clipvault passes while free >= 8192
+  let at = 1000, free = 28000;
+  const g = createRealHeadroomGate(async r => r.lane === 'render'
+    ? refuse({ laneKey: 'render', predictedSlotMb: 3900, availableMb: free, pendingMb: 20000 })
+    : refuse({ laneKey: 'clipvault', predictedSlotMb: 0, availableMb: free, pendingMb: 20000 }),
+  { now: () => at, available: () => free, settings: prodCfg });
+
+  // Trigger a renderWait hold first
+  free = 10000;
+  assert.equal((await g({ lane: 'render', key: 'frameshift' })).allowed, false);
+  // Now free = 28000 (or even 9000 >= hardFloorMb 8192): 0 MB clipvault passes immediately!
+  free = 28000;
+  assert.deepEqual(await g(clipReq), { allowed: true });
+  assert.equal(g.headroomStats().zeroMbOverrides, 1);
+  assert.equal(g.headroomStats().rawRecentMb, 0, '0 MB pass-through does not pollute recent[]');
+  // Below hardFloorMb (8192): strictly blocked!
+  free = 7500;
+  assert.equal((await g(clipReq)).allowed, false);
+  assert.equal(g.headroomStats().hardKept, 1);
+});
+
+test('v10: recent[] stops zombie accumulation across locked 60s window when fast tasks finish, while still blocking real bursts', async () => {
+  const prodCfg = () => ({ enabled: true, floorMb: 9216, recentMs: 60000, pendingShare: 0.25, renderLiveHeadroom: true, hardFloorMb: 8192 });
+  let at = 1000, free = 28000, pending = 2000;
+  const g = createRealHeadroomGate(async r => refuse({
+    laneKey: r.lane,
+    predictedSlotMb: r.mb ?? 1000,
+    availableMb: free,
+    pendingMb: pending,
+  }), { now: () => at, available: () => free, settings: prodCfg });
+
+  // Simulate 25 fast 1000 MB tasks over 50 seconds (1 every 2s); each completes quickly so live pending stays ~2000 MB
+  let admitted = 0;
+  for (let i = 0; i < 25; i++) {
+    pending = 2000;
+    const res = await g({ lane: 'ffmpeg', key: 'ffmpeg', mb: 1000 });
+    if (res.allowed) admitted++;
+    at += 2000;
+  }
+  // v9 choked at ~18 tasks (18.6 GB phantom recent[]) and refused everything; v10 admits all 25 cleanly!
+  assert.equal(admitted, 25);
+  assert.ok(g.headroomStats().recentMb < 6000, `effective recentMb (${g.headroomStats().recentMb}) must stay bounded, not 18+ GB`);
+
+  // Now simulate a REAL simultaneous burst of heavy 3900 MB renders at the same instant: must STILL stop before floorMb (9216)!
+  let burstAdmitted = 0;
+  pending = 0;
+  for (let i = 0; i < 8; i++) {
+    const res = await g({ lane: 'render', key: 'frameshift', mb: 3900 });
+    if (res.allowed) { burstAdmitted++; pending += 3900; }
+  }
+  assert.ok(burstAdmitted <= 4, `simultaneous 3.9 GB render burst must be throttled (got ${burstAdmitted})`);
+  // And when real free RAM drops below hardFloorMb (8192), strictly refused!
+  free = 8000;
+  assert.equal((await g({ lane: 'ffmpeg', key: 'ffmpeg', mb: 500 })).allowed, false);
+});
+
+test('v10: /proc/meminfo reader caches for 250 ms TTL', () => {
+  assert.equal(MEMINFO_TTL_MS, 250);
+  let at = 1000, reads = 0, kb = 28 * 1024 * 1024;
+  const reader = createMemAvailableReader({
+    now: () => at,
+    read: () => { reads++; return `MemTotal: 65849444 kB\nMemAvailable: ${kb} kB\n`; },
+  });
+  assert.equal(reader(), 28 * 1024);
+  assert.equal(reads, 1);
+  at += 100; kb = 20 * 1024 * 1024;
+  assert.equal(reader(), 28 * 1024, 'within 250 ms TTL returns cached value');
+  assert.equal(reads, 1);
+  at += 150; // total +250 ms
+  assert.equal(reader(), 20 * 1024, 'after 250 ms TTL re-reads /proc/meminfo');
+  assert.equal(reads, 2);
+});
+
+test('v10: wrapped gate exposes reversible setDecide()/rollback() hot-swap seam', async () => {
+  const { wrapped } = gate(refuse({ availableMb: 28000 }));
+  assert.deepEqual(await wrapped(req), { allowed: true });
+  wrapped.setDecide(() => ({ allowed: false, wait: { reasonKey: 'custom_test' } }));
+  assert.equal((await wrapped(req)).wait.reasonKey, 'custom_test');
+  wrapped.rollback();
+  assert.deepEqual(await wrapped(req), { allowed: true });
 });

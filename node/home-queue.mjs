@@ -16,15 +16,30 @@ export function withoutHomeFfmpegLane(getContext,runContext,fn){
 export const HOME_DISPATCH_MB=homeRam.HOME_DISPATCH_MB;
 export const wrapHomeRamEstimate=homeRam.wrapHomeRamEstimate;
 
+// 2026-11-26 owner: "Wieso nimmt home da nur 2 ? Können wir das auf 6 erhöhen?" - parallel b-roll candidate
+// normalizes on Home were hard-capped at 2; now knob /data/runtime/vf-home-candidate-cap.json {"max": N} (1-16,
+// default 2 = old behaviour), read at most every 5 s. With 2500+ queued candidates and few trims Home sat idle.
+export const CANDIDATE_CAP_FILE='/data/runtime/vf-home-candidate-cap.json';
+export function createCandidateCapReader({file=CANDIDATE_CAP_FILE,read=p=>fs.readFileSync(p,'utf8'),now=Date.now,fallback=2}={}){
+  let at=-Infinity,value=fallback;
+  return ()=>{
+    const t=now();
+    if(t-at<5000&&t>=at)return value;
+    at=t;value=fallback;
+    try{const max=JSON.parse(read(file))?.max;if(Number.isInteger(max)&&max>=1&&max<=16)value=max;}catch{}
+    return value;
+  };
+}
 export function createHomeQueue({getState,getCapacity,memoryGate,claim,isAborted=()=>false,
-  canClaim=()=>true,newNonce=()=>crypto.randomUUID(),now=Date.now,existingScopes=null,initialAdmitted=0}) {
+  canClaim=()=>true,newNonce=()=>crypto.randomUUID(),now=Date.now,existingScopes=null,initialAdmitted=0,
+  candidateCap=createCandidateCapReader()}) {
   const scopes=existingScopes||new Map();
   let draining=false,admitted=initialAdmitted;
   const candidate=w=>w.homeKind==='video-normalize-candidate';
   const candidateCount=()=>Array.from(scopes.values()).filter(s=>s.candidate).length;
   const eligible=w=>w.homeKind!=='native-recovery'&&(w.resourceKey==='fflowComposition'
     ||w.resourceKey==='ffmpeg'&&['video-trim','video-normalize','video-normalize-candidate'].includes(w.homeKind))&&!isAborted(w.jobId);
-  const claimable=w=>(!candidate(w)||candidateCount()<2)
+  const claimable=w=>(!candidate(w)||candidateCount()<candidateCap())
     &&canClaim(candidate(w)?{...w,homeKind:'video-normalize'}:w,Array.from(scopes.values()));
   // 50 Home slots plus up to 24 scopes parked in server recovery (home-dispatch-limit.cjs).
   const capacity=()=>Math.max(0,Math.min(74,Number(getCapacity())||0));
@@ -150,13 +165,13 @@ export function installHomeAdmission({scheduler,getState,getContext,claim,getAdm
     ?queue.serverView(()=>originalAdmission.call(this,lane,...args))
     :originalAdmission.call(this,lane,...args);});
   const originalRelease=getRelease();
-  setRelease(function(lane,jobId,success,resource,boosted=false){
+  setRelease(function(lane,jobId,success,resource,boosted=false,...rest){
     if(lane==='ffmpeg'&&boosted&&typeof boosted==='object'){
       queue.release(boosted);boosted=false;
     }
     // These are recovery reservations for work already counted by its parent scope.
     if(['ffmpegHomeFallback','ffmpegHomeTrimFallback','ffmpegHomeNormalizeFallback'].includes(resource))success=false;
-    return originalRelease.call(this,lane,jobId,success,resource,boosted);
+    return originalRelease.call(this,lane,jobId,success,resource,boosted,...rest);
   });
   const nativeStats=scheduler.stats;
   scheduler.stats=function(...args){

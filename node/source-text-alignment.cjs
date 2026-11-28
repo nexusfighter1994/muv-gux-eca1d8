@@ -80,8 +80,11 @@ async function repairSourceTimeline({ aligned, words, scriptChunks, language, du
   const matched = changes.filter(c => !c.added && !c.removed).reduce((n, c) => n + c.count, 0);
   if (matched / Math.max(source.length, target.length) < .8) throw refused('insufficient matching text');
 
-  const offsets = new Map();
-  let s = 0, t = 0, boundary = 0;
+  // The first chunk always starts at 0 s (start_time is forced to 0 below), so its boundary never needs a text
+  // anchor. 23.11.: 96339c05 failed with "unanchored chunk boundary" only because the transcript heard the first two
+  // characters differently ("太陽" for "海王") - every other boundary of 185 chunks was anchored.
+  const offsets = new Map([[0, 0]]);
+  let s = 0, t = 0, boundary = 1;
   for (let i = 0; i < changes.length;) {
     const c = changes[i];
     if (!c.added && !c.removed) {

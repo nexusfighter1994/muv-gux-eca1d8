@@ -17,8 +17,8 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 const MARK = 'vf-custom:heading-never-gated-v1';
-const STAGE_TITLE = '                key={`t${i}`}\n                style={{';
-const STAGE_TITLE_NEW = '                key={`t${i}`}\n                data-vf-heading=""\n                style={{';
+const STAGE_TITLE = '                key={`t${i}`}\n                data-vf-opening={opening ? "" : undefined}\n                style={{';
+const STAGE_TITLE_NEW = '                key={`t${i}`}\n                data-vf-opening={opening ? "" : undefined}\n                data-vf-heading=""\n                style={{';
 const STAGE_SUB = '      {layout.subtitle ? (\n        <div\n          style={{';
 const STAGE_SUB_NEW = '      {layout.subtitle ? (\n        <div\n          data-vf-heading=""\n          style={{';
 const GATE = '    React.useLayoutEffect(() => { gate.current?.(frame / fps); }, [frame, fps, words]);';

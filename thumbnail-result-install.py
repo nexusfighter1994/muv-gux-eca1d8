@@ -24,6 +24,10 @@ def patch_node(text):
         re.escape(MARKER) + r'if\(typeof (?P<value>[\w$]+)\?\.path!=="string"\|\|!'
         r'(?P=value)\.path\.trim\(\)\)return null;'
     )
+    if re.search(r'if\(![\w$]+\?\.path\)return [\w$]+\(\{level:"warn",step:"thumbnails",message:`Thumbnail variant .*? has no image path', body):
+        if MARKER in text:
+            return text
+        return text + '\n' + MARKER + '\n'
     if MARKER in text:
         if text.count(MARKER) != 1 or len(guarded.findall(body)) != 1 or 'typeof ' not in body or '?.path==="string"' not in body:
             raise RuntimeError('Incomplete or duplicate thumbnail result guard')

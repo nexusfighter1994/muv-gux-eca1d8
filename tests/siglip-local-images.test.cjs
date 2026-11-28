@@ -41,3 +41,13 @@ test('large files are streamed, cancellation closes the stream',async t=>{
   const reader=r.body.getReader();assert.ok((await reader.read()).value.length<=65536);
   c.abort();await assert.rejects(reader.read());await reader.cancel().catch(()=>{});
 });
+
+test('isLocalUrl identifies eligible FFlow loopback URLs synchronously and rejects WAN/invalid URLs', async t => {
+  const f = await fixture(t);
+  assert.equal(f.fetcher.isLocalUrl('http://127.0.0.1:8091/v1/download/outputs/frame.jpg'), true);
+  assert.equal(f.fetcher.isLocalUrl('http://127.0.0.1:8091/v1/download/inputs/sub/a.webp'), true);
+  assert.equal(f.fetcher.isLocalUrl('https://i.ytimg.com/vi/abc/hqdefault.jpg'), false);
+  assert.equal(f.fetcher.isLocalUrl('http://127.0.0.1:8092/v1/download/outputs/frame.jpg'), false);
+  assert.equal(f.fetcher.isLocalUrl('http://127.0.0.1:8091/v1/download/outputs/movie.mp4'), false);
+  assert.equal(f.fetcher.isLocalUrl('http://127.0.0.1:8091/v1/download/outputs/../secret.jpg'), false);
+});

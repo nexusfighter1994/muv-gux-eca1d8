@@ -27,10 +27,10 @@ addresses or licenses. Placeholders such as `YOUR.SERVER.IP`, `server_ed25519` a
 - **Server overlay ("vf-custom")** for the self-hosted VidForge app. It is installed into a
   stock VidForge Docker image at build time (`Dockerfile` + `apply.py`). The stock code only
   gets thin, fingerprinted hooks; our logic lives in `node/`, `fflow/`, `python/`, `ui/`.
-  - Pinned upstream base: `afflicted9436/tayzu31t3@sha256:4c26a7fe069c3b3b4b5898d0782890996ec1a0f1eb5e7abe4aa5a973704c58b3`
-    (native version `2026.10.22.12`, hook contract `vf-custom-41-20261023`).
-  - Later modules (up to 2026-11-15) are hot-installable files in `node/` with their own
-    `*-install.py` and tests.
+  - Pinned upstream base: `afflicted9436/tayzu31t3@sha256:387e39fc0ebcdc4324d46322cc1cec7d5bf9241c8c11c44eb2bf532cee8b5338`
+    (native version `2026.11.27.14`, hook contract `vf-custom-52-20261128`).
+  - All modules and engine installers (through 2026-11-28) live in `vf-custom` (`apply.py`,
+    `Dockerfile`, `*-install.py`, `node/`, `fflow/`, `bin/`, `tests/`).
 - **Optional Home PC offload**: a Windows PC with an NVIDIA GPU, connected to the server through
   SSH tunnels, takes over ffmpeg trims and chunk compositions (NVENC), Motion/animation renders
   and their validation, SigLIP ranking, OCR and scene analysis.
@@ -153,11 +153,38 @@ Write them as uid 10001, mode 644, via a temp file plus rename.
 | `vf-oversize-chunk.json` | defaults: `{"enabled":true,"splitAbove":40,"partSegments":30}` | A chunk with more clips than FFlow accepts is composed in parts and joined |
 | `vf-pod-overflow.json` | defaults: `{"enabled":true,"minPodWaiters":4,"waiterFactor":0.5,"maxHomeQueued":6,"maxLocal":32}` | RunPod pool on: b-roll trims that only wait for a full pod go to the local lane, where Home claims them |
 | `vf-long-video-cap.json` | max 5 long videos (>= 8000 words) at once | Short videos keep the free slots |
+| `vf-thumbnail-guard.json` | `{"enabled":true,"maxEdits":2,"cropShift":true,"paidFallback":false,"native16x9":true}` | `native16x9`: the direct OpenAI image route asks thumbnails for 1536x864 instead of 1536x1024 + centre crop (retries once with 1536x1024 if OpenAI refuses the size). Rest: | Vision check per finished thumbnail for cut-off text, wrong text and AI errors; fixes only those (crop shift inside the uncropped image, then free CLI-proxy edits), keeps a fix only if a re-check finds fewer defects. `paidFallback` lets edits use billed image routes; `maxEdits: 0` = report only |
 | `/custom` scheduling: earlyPhasePriority | on (default) | Videos before segment rendering go first |
 
 Server ffmpeg lane: 16 on a 16-core server. Lowering it made everything slower; when things
 time out under load, raise timeouts instead of lowering parallelism.
 
+
+### Server & Home-PC Performance Mods (2026-11-28)
+
+All hotfixes from 2026-11-28 are modularized in `vf-custom` (stock VidForge stays clean across updates):
+
+- **SQLite & Search Lock-Storm Elimination:**
+  - `node/vf-sqlite-turbo.cjs` (auto-loaded in `node/custom.mjs`; disable with `VF_SQLITE_TURBO=0`): applies WAL-safe `vidforge.db` PRAGMAs (`synchronous=NORMAL`, `cache_size=-131072`, `temp_store=2`, `journal_size_limit=67108864`, `mmap_size=268435456`), throttles `operation_checkpoints` heartbeat writes, and caches hot `app_settings` reads briefly with immediate write invalidation.
+  - `search-db-lock-install.py` (wired in `apply.py`): patches `/app/engines/search/app/database.py` so `PRAGMA journal_mode=WAL` runs only once in `init_database()`, per-connection PRAGMAs set `busy_timeout=30000` / `synchronous=NORMAL` / `temp_store=MEMORY`, writes serialize per event loop + DB path (`connect_write_db`), and contention retries with bounded backoff (`_with_locked_retry`).
+- **VPS-Local FFmpeg & FX Transition Acceleration:**
+  - `node/vf-ffmpeg-boost.cjs` (auto-loaded in `node/custom.mjs` below `home-gpu-cuts.cjs`; live knob `/data/runtime/vf-ffmpeg-boost.json`, disable with `VF_FFMPEG_BOOST=0`): optimizes only VPS-local FFmpeg spawns (music bed 2-lane mixing + threads, music mux threads, experimental transition bake preset/threads, VPS segment fallback preset) while leaving Home-GPU-offloaded commands untouched.
+  - `fxtransitions-ultrafast-install.py` (wired in `apply.py`): switches the temporary intermediate `windows.mp4` encoder in `/app/engines/fflow/src/core/fxtransitions/runner.py` from `-preset medium` + `-movflags +faststart` to `-preset ultrafast` without `+faststart`.
+  - `bin/hf-ffmpeg-vps.sh` (installed executable at `/opt/vf-custom/bin/hf-ffmpeg-vps.sh`): HyperFrames VPS FFmpeg wrapper (`libx264` `-preset medium` -> `veryfast` + `-threads 2`; `prores_ks` alpha preserved + `-threads 3`).
+- **Main-Thread & Pipeline Relief:**
+  - `node/proc-scan-cache.cjs` (async non-blocking `/proc` scans), `node/spawn-proxy.cjs` (helper-process spawning), `node/warm-probe-chrome.cjs` (warm Chromium probe pool), `node/real-headroom-gate.cjs`, `node/home-gpu-cuts.cjs` (live knob `/data/runtime/vf-home-gpu-cuts.json`), Tier-0 priority & SigLIP/OCR decoupling (`node/job-priority.cjs`, `node/home-ocr.cjs`, `node/home-siglip-transport.mjs`, `node/image-preparer.cjs`, `node/siglip-local-images.cjs`, `node/siglip-recovery-headroom.cjs`, `node/home-load-timeouts.cjs`).
+- **Home-PC FFmpeg Worker (`home-ffmpeg-worker/ffmpeg/`):**
+  - Updated `pc_ffmpeg_protocol.py` (`lutyuv` allowlist), `pc_nvenc_high.py` (2026.11.27 positional `-threads` strip for NVENC, singleflight probe cache, live `runtime/nvenc-qp.json`), and `pc_ffmpeg_worker.py` (clean abort/disconnect handling, motion response timeout, bounded `job-shapes.jsonl`, live `runtime/gpu-turbo.json`). Recommended Home startup health watchdog timeout: `12s`.
+- **Recommended Docker Compose Environment Variables (non-secret):**
+  ```yaml
+  environment:
+    - VIDFORGE_CA_FINISH=0
+    - PRODUCER_BROWSER_GPU_MODE=software
+    - PRODUCER_DISABLE_GPU=true
+    - PRODUCER_HEADLESS_SHELL_PATH=/root/.cache/ms-playwright/chromium_headless_shell-<ver>/chrome-headless-shell-linux64/chrome-headless-shell
+    - HYPERFRAMES_FFMPEG_PATH=/opt/vf-custom/bin/hf-ffmpeg-vps.sh
+  ```
+  *(Adjust `PRODUCER_HEADLESS_SHELL_PATH` to the Chromium headless shell binary inside your pinned base image.)*
 ---
 
 ## 7. Optional server cron: early cleanup
@@ -169,6 +196,20 @@ when a final MP4 over 50 MB exists. `--dry` shows what it would delete, tests in
 let the owner decide before enabling it in cron.
 
 ---
+
+### Optional server cron: Home watchdog (since 2026-11-23)
+
+`update-tools/vf-home-watchdog.py` + `update-tools/vf-home-watchdog.cron` (install as `/etc/cron.d/vf-home-watchdog`,
+script in `/opt/aufsetzen/claude-watch/`). Runs every minute on the server, so it works while the Home PC is gone.
+
+- The server sshd does not probe its clients (`ClientAliveInterval 0`). After a power cut at home the SSH forwards
+  stay bound to dead sessions for 15 min up to ~2 h: requests hang instead of failing, and Home cannot bind again.
+- A forward counts as dead only when its probe timed out in 3 runs in a row AND the Home end of that SSH connection
+  sent nothing for more than 60 s. Then the owning sshd session is ended. A refused or slow-but-alive answer never counts.
+- Memory guard: kernel OOM in the last 5 min, or MemAvailable below 8192 MB for 10 runs -> `maxRecovering` back to 2.
+- Log `/var/log/vf-home-watchdog.log` (changes only: `HOME AWAY`, `HOME BACK`, kills). Off: `touch
+  /opt/aufsetzen/claude-watch/vf-home-watchdog.off`. Tests: `--selftest`, `--dry`; end-to-end with a throwaway tunnel
+  (`VF_WD_EXTRA_TCP=18999 VF_WD_STATE=/run/vf-wd-test.json`) whose ssh client is suspended.
 
 ## 8. Checking a running system
 

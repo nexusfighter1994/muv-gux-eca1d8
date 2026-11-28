@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import select
@@ -114,6 +115,93 @@ def run_owned(args, raw, timeout, disconnected=lambda:False):
         if proc.poll() is None: proc.kill()
         proc.communicate()
 
+# vf-custom:direct-warm-proxy-v1 (2026-11-26): forward validated bytes straight to warm_pool (18208)
+# in-process instead of spawning two Windows python.exe processes + re-serializing 10-30 MB JSON per call.
+_WARM_HEALTH_LOCK = threading.Lock()
+_WARM_HEALTH_CACHE = {'at': 0.0, 'ok': False}
+
+
+def _warm_pool_ready(token, port=18208):
+    if (ROOT / 'warm-disabled').exists() or len(token) < 16:
+        return False
+    now = time.monotonic()
+    with _WARM_HEALTH_LOCK:
+        if _WARM_HEALTH_CACHE['ok'] and now - _WARM_HEALTH_CACHE['at'] < 2.0:
+            return True
+    from warm_pool import CONTRACT as WARM_CONTRACT, source_contract
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=0.5)
+    try:
+        conn.request('GET', '/health', headers={'Authorization': 'Bearer ' + token})
+        resp = conn.getresponse()
+        val = json.loads(resp.read(16384))
+        ok = (resp.status == 200 and val.get('ready') is True
+              and val.get('contract') == WARM_CONTRACT
+              and val.get('sourceContract') == source_contract())
+    except (OSError, ValueError, http.client.HTTPException):
+        ok = False
+    finally:
+        conn.close()
+    with _WARM_HEALTH_LOCK:
+        _WARM_HEALTH_CACHE['at'] = time.monotonic()
+        _WARM_HEALTH_CACHE['ok'] = ok
+    return ok
+
+
+def try_warm_pool_direct(payload_bytes, token, timeout, disconnected=lambda: False, port=18208):
+    if not _warm_pool_ready(token, port):
+        return None
+    from warm_pool import MAX_REPLY
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=max(0.5, float(timeout)))
+    done = threading.Event()
+    aborted = threading.Event()
+
+    def watch_disconnect():
+        while not done.wait(0.25):
+            if disconnected():
+                aborted.set()
+                try:
+                    sock = conn.sock
+                    if sock is not None:
+                        sock.shutdown(socket.SHUT_RDWR)
+                        sock.close()
+                except OSError:
+                    pass
+                return
+
+    watcher = threading.Thread(target=watch_disconnect, daemon=True)
+    watcher.start()
+    try:
+        conn.request('POST', '/ocr', body=payload_bytes,
+                     headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+        resp = conn.getresponse()
+        result_raw = resp.read(MAX_REPLY + 1)
+        if resp.status == 503:
+            with _WARM_HEALTH_LOCK:
+                _WARM_HEALTH_CACHE['ok'] = False
+            return None
+        if resp.status != 200 or len(result_raw) > MAX_REPLY:
+            raise RuntimeError('Warm OCR request failed')
+        value = json.loads(result_raw)
+        if value.get('model') != 'rapidocr' or not isinstance(value.get('results'), list):
+            raise RuntimeError('Warm OCR result invalid')
+        return value
+    except (ConnectionRefusedError, FileNotFoundError):
+        with _WARM_HEALTH_LOCK:
+            _WARM_HEALTH_CACHE['ok'] = False
+        return None
+    except socket.timeout as exc:
+        raise TimeoutError('OCR deadline') from exc
+    except (OSError, http.client.HTTPException) as exc:
+        if aborted.is_set() or disconnected():
+            raise ConnectionAbortedError('Caller disconnected') from exc
+        with _WARM_HEALTH_LOCK:
+            _WARM_HEALTH_CACHE['ok'] = False
+        raise RuntimeError('Warm OCR transport error') from exc
+    finally:
+        done.set()
+        conn.close()
+
+
 class State:
     def __init__(self, token):
         self.token = token
@@ -174,9 +262,12 @@ class Handler(BaseHTTPRequestHandler):
             raw=self.rfile.read(length)
             if len(raw)!=length: raise ValueError('Incomplete body')
             body=validate_body(json.loads(raw))
+            payload_bytes=json.dumps(body,separators=(',',':')).encode() if (b'\n' in raw or b'\r' in raw) else raw
             remaining=max(.001,timeout-(time.monotonic()-started))
-            out=run_owned([sys.executable,str(ROOT/'service.py'),'--child'],json.dumps(body).encode(),remaining,self.disconnected)
-            result=json.loads(out)
+            result=try_warm_pool_direct(payload_bytes,state.token,remaining,self.disconnected)
+            if result is None:
+                out=run_owned([sys.executable,str(ROOT/'service.py'),'--child','--cold'],payload_bytes,remaining,self.disconnected)
+                result=json.loads(out)
             if any(row.get('error') for row in result.get('results',[])): raise RuntimeError('OCR image failed')
             with state.lock:state.completed+=1;state.images+=len(result['results'])
             self.reply(200,result)

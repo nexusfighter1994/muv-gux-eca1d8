@@ -1,17 +1,118 @@
 """Explicit regular-High NVENC contract; never the legacy lossless substitution."""
 import json
 import os
+from collections import OrderedDict
 from pathlib import Path
 import re
 import shutil
+import threading
 from dataclasses import dataclass
 from fractions import Fraction
 
+_CACHE_LOCK = threading.Lock()
+_MEDIA_PROBE_CACHE = OrderedDict()
+_PACKET_CFR_CACHE = OrderedDict()
+_CACHE_MAX = 512
+# vf-custom:probe-singleflight-v1 (2026-11-26): deduplicate concurrent ffprobe calls for the same SHA256 blob.
+_INFLIGHT_LOCKS = {}
+
+
+def _singleflight_lock(tag, key):
+    if not key:
+        return None
+    full = (tag, key)
+    with _CACHE_LOCK:
+        lk = _INFLIGHT_LOCKS.get(full)
+        if lk is None:
+            if len(_INFLIGHT_LOCKS) > _CACHE_MAX * 2:
+                _INFLIGHT_LOCKS.clear()
+            lk = threading.Lock()
+            _INFLIGHT_LOCKS[full] = lk
+        return lk
+
+
+def _probe_media_cached(path, runner, cache_key):
+    media = _cache_get(_MEDIA_PROBE_CACHE, cache_key)
+    if media is not None:
+        return media
+    lk = _singleflight_lock('media', cache_key)
+    if lk is None:
+        return probe_media(path, runner)
+    with lk:
+        media = _cache_get(_MEDIA_PROBE_CACHE, cache_key)
+        if media is not None:
+            return media
+        media = probe_media(path, runner)
+        _cache_put(_MEDIA_PROBE_CACHE, cache_key, media)
+        return media
+
+
+def _cache_get(cache, key):
+    if not key:
+        return None
+    with _CACHE_LOCK:
+        val = cache.get(key)
+        if val is not None:
+            cache.move_to_end(key)
+        return val
+
+
+def _cache_put(cache, key, value):
+    if not key:
+        return
+    with _CACHE_LOCK:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > _CACHE_MAX:
+            cache.popitem(last=False)
+
+
+def _valid_digest(digest):
+    return isinstance(digest, str) and len(digest) == 64 and bool(re.fullmatch(r'[a-f0-9]{64}', digest))
+
+
+# vf-custom:nvenc-qp-live-v2 (2026-11-27): live-tunable QP (14..18) and preset (p4..p7) via runtime/nvenc-qp.json.
+# Verified 2026-11-27 on 4x 1080p production clips: p4 @ QP 17 is 2.44x-5.58x faster than p7 with 0.00000 SSIM diff (0.991-0.999) and mixed_concat PASS.
+_QP_FILE = Path(__file__).resolve().parent / 'runtime' / 'nvenc-qp.json'
+_QP_CACHE = {'at': 0.0, 'qp': '14', 'preset': 'p7'}
+_ALLOWED_PRESETS = frozenset(('p4', 'p5', 'p6', 'p7'))
+
+
+def _nvenc_tuning():
+    now = __import__('time').monotonic()
+    if now - _QP_CACHE['at'] < 5.0:
+        return _QP_CACHE['qp'], _QP_CACHE['preset']
+    qp, preset = '14', 'p7'
+    try:
+        data = json.loads(_QP_FILE.read_text(encoding='utf-8'))
+        raw_qp = data.get('qp')
+        if type(raw_qp) is int and 14 <= raw_qp <= 18:
+            qp = str(raw_qp)
+        raw_preset = data.get('preset')
+        if isinstance(raw_preset, str) and raw_preset in _ALLOWED_PRESETS:
+            preset = raw_preset
+    except (OSError, ValueError, AttributeError):
+        pass
+    _QP_CACHE['at'] = now
+    _QP_CACHE['qp'] = qp
+    _QP_CACHE['preset'] = preset
+    return qp, preset
+
+
+def _nvenc_qp():
+    return _nvenc_tuning()[0]
+
+
+def _nvenc_preset():
+    return _nvenc_tuning()[1]
+
 POLICY = 'nvenc-high-qp14-v1'
+# Sampled NVENC-vs-CPU SSIM floor. Owner 2026-11-05: slightly below the former .98 is fine.
+SSIM_MIN = .96
 
 # Utility intermediates have their own clock. Never relax the final-chunk policy.
 UTILITY_TRIM_POLICY = 'nvenc-utility-trim-qp14-v1'
-_UTILITY_RATES = {'24/1': 12288, '25/1': 12800, '30/1': 15360, '30000/1001': 30000}
+_UTILITY_RATES = {'24/1': 12288, '24000/1001': 24000, '25/1': 12800, '30/1': 15360, '30000/1001': 30000}
 _UTILITY_FLAGS = {'-y', '-hide_banner', '-nostdin', '-nostats', '-an', '-sn', '-dn'}
 _UTILITY_OPTIONS = {'-ss', '-t', '-i', '-c:v', '-crf', '-preset', '-c:a', '-b:a',
                     '-ar', '-ac', '-pix_fmt', '-r', '-video_track_timescale', '-profile:v',
@@ -43,7 +144,7 @@ def _utility_options(argv):
     if (not isinstance(argv, list) or not 3 <= len(argv) <= 96
             or any(not isinstance(arg, str) for arg in argv) or argv[-1] != 'output.mp4'):
         return None
-    options, maps, index, input_index = {}, [], 0, None
+    options, maps, threads_seen, index, input_index = {}, [], [], 0, None
     while index < len(argv) - 1:
         key = argv[index]
         if key in _UTILITY_FLAGS:
@@ -54,6 +155,13 @@ def _utility_options(argv):
             return None
         if key == '-map':
             maps.append(value)
+        elif key == '-threads':
+            # vf-custom:2026.11.27-positional-threads-v1 (2026-11-28): VidForge 2026.11.27+
+            # fflow emits positional -threads N before -i (decoder) AND before output.mp4 (encoder).
+            if len(threads_seen) >= 2:
+                return None
+            threads_seen.append((input_index is not None, value))
+            options[key] = value
         elif key in options:
             return None
         else:
@@ -67,12 +175,25 @@ def _utility_options(argv):
             or options.get('-profile:v', 'high') != 'high'
             or maps not in ([], ['0:v:0', '0:a?'], ['0:v:0', '0:a:0?'], ['0:v:0'])):
         return None
-    native_globals = argv[:len(_NATIVE_TRIM_GLOBALS)] == _NATIVE_TRIM_GLOBALS
+    if (sum(1 for after, _ in threads_seen if not after) > 1
+            or sum(1 for after, _ in threads_seen if after) > 1
+            or any(not re.fullmatch(r'(?:[1-9]|1[0-6])', val) for _, val in threads_seen)):
+        return None
+    thread_num = r'(?:[1-9]|1[0-6])'
+    base_globals = ['-loglevel', 'error', '-y', '-nostats', '-progress', 'pipe:1']
+    native_globals = len(argv) >= 10 and (
+        (argv[:6] == base_globals and argv[6] == '-filter_threads'
+         and bool(re.fullmatch(thread_num, argv[7])) and argv[8] == '-filter_complex_threads'
+         and bool(re.fullmatch(thread_num, argv[9])))
+        or (argv[0] == '-filter_threads' and bool(re.fullmatch(thread_num, argv[1]))
+            and argv[2] == '-filter_complex_threads' and bool(re.fullmatch(thread_num, argv[3]))
+            and argv[4:10] == base_globals)
+    )
     thread_options = {'-filter_threads', '-filter_complex_threads'}
     if thread_options.intersection(options) and not native_globals:
         return None
     # Keep the exact native global controls; encoder/muxer options remain output-only.
-    allowed_before_input = _UTILITY_FLAGS | {'-ss', '-v', '-loglevel'}
+    allowed_before_input = _UTILITY_FLAGS | {'-ss', '-v', '-loglevel', '-threads'}
     if native_globals:
         allowed_before_input |= thread_options | {'-progress'}
     if any(arg not in allowed_before_input
@@ -114,7 +235,7 @@ def _utility_number(text):
     return None
 
 
-def utility_trim_candidate(argv, directory, runner):
+def utility_trim_candidate(argv, directory, runner, *, source_digest=None):
     """Opt-in utility API. Caller must carry contract through output validation.
 
     Kept separate from normalized_candidate; the worker carries this per-job contract.
@@ -132,7 +253,8 @@ def utility_trim_candidate(argv, directory, runner):
             return None
         directory = Path(directory).resolve()
         source_path = directory / '@0.mp4'
-        source_media = probe_media(source_path, runner)
+        cache_key = source_digest if _valid_digest(source_digest) else None
+        source_media = _probe_media_cached(source_path, runner, cache_key)
         source = video_stream(source_media)
         audio = [s for s in source_media.get('streams', []) if s.get('codec_type') == 'audio']
         if len(audio) > 1:
@@ -180,15 +302,29 @@ def utility_trim_candidate(argv, directory, runner):
             return None
         if start + duration > Fraction(source['duration']):
             return None
-        executable = find_ffprobe()
-        if not executable:
-            return None
-        packets = json.loads(runner([
-            executable, '-v', 'error', '-select_streams', 'v:0', '-show_packets',
-            '-show_entries', 'packet=pts,duration', '-of', 'json', str(source_path)], timeout=15).stdout)['packets']
-        points = sorted(int(packet['pts']) for packet in packets)
-        if (len(points) < 2 or any(b - a != ticks for a, b in zip(points, points[1:]))
-                or any(int(packet['duration']) != ticks for packet in packets)):
+        cfr_key = (cache_key, int(ticks)) if cache_key else None
+        cfr_ok = _cache_get(_PACKET_CFR_CACHE, cfr_key)
+        if cfr_ok is None:
+            cfr_lk = _singleflight_lock('cfr', cfr_key)
+            if cfr_lk is not None:
+                cfr_lk.acquire()
+            try:
+                cfr_ok = _cache_get(_PACKET_CFR_CACHE, cfr_key)
+                if cfr_ok is None:
+                    executable = find_ffprobe()
+                    if not executable:
+                        return None
+                    packets = json.loads(runner([
+                        executable, '-v', 'error', '-select_streams', 'v:0', '-show_packets',
+                        '-show_entries', 'packet=pts,duration', '-of', 'json', str(source_path)], timeout=15).stdout)['packets']
+                    points = sorted(int(packet['pts']) for packet in packets)
+                    cfr_ok = not (len(points) < 2 or any(b - a != ticks for a, b in zip(points, points[1:]))
+                                  or any(int(packet['duration']) != ticks for packet in packets))
+                    _cache_put(_PACKET_CFR_CACHE, cfr_key, cfr_ok)
+            finally:
+                if cfr_lk is not None:
+                    cfr_lk.release()
+        if not cfr_ok:
             return None
         result, index = [], 0
         while index < len(argv) - 1:
@@ -205,7 +341,7 @@ def utility_trim_candidate(argv, directory, runner):
         if '-pix_fmt' not in options:
             result.extend(['-pix_fmt', 'yuv420p'])
         result.extend(['-r', fps, '-video_track_timescale', str(scale), '-g', str(round(2 * Fraction(fps))),
-                       '-preset', 'p7', '-tune', 'hq', '-rc', 'constqp', '-qp', '14', '-profile:v', 'high',
+                       '-preset', _nvenc_preset(), '-tune', 'hq', '-rc', 'constqp', '-qp', _nvenc_qp(), '-profile:v', 'high',
                        '-bf', '0', '-forced-idr', '1', '-no-scenecut', '1', 'output.mp4'])
         contract = UtilityTrimContract(directory / 'output.mp4', fps, clock, width, height,
                                        duration, display, tuple(audio_contract))
@@ -227,9 +363,17 @@ def validate_utility_trim_output(path, runner, contract):
                     time_base=contract.time_base, width=contract.width, height=contract.height,
                     **dict(contract.display))
     try:
+        # vf-custom:exact-duration-ts-v1 (2026-11-27): use exact integer duration_ts/start_pts * time_base
+        # when present; ffprobe formats duration as %.6f, which truncates 149*1001/30000=4.97163333... to
+        # 4.971633 and caused 0.33us false mismatches on 30000/1001 trims (blocking all utility NVENC for 10m).
+        tb = Fraction(contract.time_base)
         period = 1 / Fraction(contract.fps)
-        duration = Fraction(video.get('duration', '0'))
-        start = Fraction(video.get('start_time', '0'))
+        duration = (Fraction(video['duration_ts']) * tb
+                    if type(video.get('duration_ts')) is int
+                    else Fraction(video.get('duration', '0')))
+        start = (Fraction(video['start_pts']) * tb
+                 if type(video.get('start_pts')) is int
+                 else Fraction(video.get('start_time', '0')))
         valid = (audio == contract.audio and all(video.get(key) == value for key, value in expected.items())
                  and duration > 0 and abs(duration - contract.duration) <= period
                  and 0 <= start <= period)
@@ -305,7 +449,7 @@ def nvenc_high_argv(argv):
         result.extend(['-g', '48'])
     if '-video_track_timescale' not in result:
         result.extend(['-video_track_timescale', '12288'])
-    return result + ['-preset', 'p7', '-tune', 'hq', '-rc', 'constqp', '-qp', '14',
+    return result + ['-preset', _nvenc_preset(), '-tune', 'hq', '-rc', 'constqp', '-qp', _nvenc_qp(),
                      '-profile:v', 'high', '-bf', '0', '-forced-idr', '1', '-no-scenecut', '1', argv[-1]]
 
 
@@ -345,7 +489,7 @@ def validate_high_output(path, runner):
     return media
 
 
-def normalized_candidate(argv, directory, ffmpeg_runner):
+def normalized_candidate(argv, directory, ffmpeg_runner, *, source_digest=None):
     candidate = nvenc_high_argv(argv)
     if candidate is not None:
         return candidate
@@ -354,7 +498,9 @@ def normalized_candidate(argv, directory, ffmpeg_runner):
     if argv.count('-i') != 1 or any(k in argv for k in ('-vf', '-filter:v', '-filter_complex')):
         return None
     try:
-        source = video_stream(probe_media(directory / argv[argv.index('-i') + 1], ffmpeg_runner))
+        cache_key = source_digest if _valid_digest(source_digest) else None
+        media = _probe_media_cached(directory / argv[argv.index('-i') + 1], ffmpeg_runner, cache_key)
+        source = video_stream(media)
         if (source.get('codec_name') != 'h264' or source.get('pix_fmt') != 'yuv420p'
                 or source.get('r_frame_rate') != '24/1' or source.get('avg_frame_rate') != '24/1'
                 or source.get('time_base') != '1/12288'
@@ -410,8 +556,11 @@ def verify_pair(ffmpeg, cpu, gpu, runner, mixed=True, *, utility_contract=None):
                      '-filter_complex_threads', '1', '-filter_complex',
                      '[0:v]settb=1/24,setpts=N[a];[1:v]settb=1/24,setpts=N[b];[a][b]ssim', '-an', '-f', 'null', '-'], timeout=90)
     found = re.search(r'All:([0-9.]+)', result.stderr.decode('utf-8', 'replace'))
-    if not found or float(found[1]) < .98:
-        raise RuntimeError('nvenc_reference_quality_mismatch')
+    ssim = float(found[1]) if found else None
+    if ssim is None or ssim < SSIM_MIN:
+        error = RuntimeError('nvenc_reference_quality_mismatch')
+        error.ssim = ssim
+        raise error
     if mixed:
         individual = {p: frame_sequence(ffmpeg, p, runner) for p in (cpu, gpu)}
         for order in ((cpu, gpu, cpu), (gpu, cpu, gpu)):

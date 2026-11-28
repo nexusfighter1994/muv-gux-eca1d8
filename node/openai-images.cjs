@@ -11,6 +11,33 @@ const TRANSPARENT_MODEL = 'gpt-image-2.5-flare';
 const VERSION = 'openai-images-v2';
 const BASE = 'https://api.openai.com/v1';
 const IMAGE_LIMIT = 20 * 1024 * 1024;
+// vf-custom:openai-images-thumb16x9 (2026-11-23, owner: "eigentlich sollte ja direkt 16:9 generiert werden koennen ...
+// Stell das einfach um"): thumbnails asked for 1536x1024 (3:2) and the app then centre-cropped to 16:9, cutting the top
+// and bottom strips (all 93 thumbnails on this route since 20.11.; headline text at the edge was cut off). gpt-image-2
+// accepts free WIDTHxHEIGHT sizes (edges multiple of 16), so thumbnails now ask for 1536x864. If OpenAI rejects the
+// size, the same call is sent once more with 1536x1024. Off: "native16x9": false in /data/runtime/vf-thumbnail-guard.json.
+const LEGACY_SIZE = '1536x1024';
+const THUMB_WIDE_SIZE = '1536x864';
+const THUMB_KNOB = '/data/runtime/vf-thumbnail-guard.json';
+
+function nativeWide(read = file => require('node:fs').readFileSync(file, 'utf8')) {
+  try { return JSON.parse(read(THUMB_KNOB))?.native16x9 !== false; } catch { return true; }
+}
+
+function sizeFor(aspectRatio, { thumbnail = false, wide = true } = {}) {
+  if (aspectRatio === '9:16') return '1024x1536';
+  if (aspectRatio === '1:1') return '1024x1024';
+  if ((aspectRatio === '16:9' || aspectRatio == null) && thumbnail && wide) return THUMB_WIDE_SIZE;
+  return LEGACY_SIZE;
+}
+
+function sizeRejected(error) {
+  const status = Number(error?.detail?.status ?? error?.status ?? /^http_(\d+)$/.exec(error?.code || '')?.[1]);
+  if (status !== 400) return false;
+  let text = String(error?.message || '');
+  try { text += ' ' + JSON.stringify(error?.detail || {}); } catch { /* detail is optional */ }
+  return /size|dimension|resolution|width|height/i.test(text);
+}
 
 function failure(message, terminal = false) {
   return Object.assign(Error(message), { provider: ID, code: 'openai_image_contract', noRetry: true, ...(terminal ? { noFallback: true } : {}) });
@@ -49,7 +76,7 @@ function wrapThumbnailRoutes(original, { getCredential, order, readModel, enable
   };
 }
 
-function createOpenAIImagesRenderer({ request, download, recordUsage, emit = () => {} }) {
+function createOpenAIImagesRenderer({ request, download, recordUsage, emit = () => {}, wide = nativeWide }) {
   if (typeof request !== 'function' || typeof download !== 'function' || typeof recordUsage !== 'function') throw Error('Native image dependencies required');
   return async function render(args) {
     const { route, prompt, aspectRatio = '16:9', destPath, jobId = null, usageMeta = {}, signal } = args;
@@ -65,7 +92,7 @@ function createOpenAIImagesRenderer({ request, download, recordUsage, emit = () 
     const remote = [...paths.filter(value => /^https?:\/\//i.test(value)), ...urls];
     const quality = args.variant || args.quality || 'high';
     if (!['low', 'medium', 'high', 'auto'].includes(quality)) throw failure('Invalid gpt-image-2 quality');
-    const size = aspectRatio === '9:16' ? '1024x1536' : aspectRatio === '1:1' ? '1024x1024' : '1536x1024';
+    let size = sizeFor(aspectRatio, { thumbnail: usageMeta?.category === 'thumbnails', wide: wide() });
     const extension = path.extname(destPath).toLowerCase();
     const outputFormat = args.outputFormat || (['.jpg', '.jpeg'].includes(extension) ? 'jpeg' : extension === '.webp' ? 'webp' : 'png');
     if (!['png', 'jpeg', 'webp'].includes(outputFormat)) throw failure('Unsupported OpenAI image output format');
@@ -82,29 +109,45 @@ function createOpenAIImagesRenderer({ request, download, recordUsage, emit = () 
         await download(remote[i], target, { provider: ID, maxBytes: IMAGE_LIMIT, ...(signal ? { signal } : {}) });
         references.push(target);
       }
-      const fields = { model, prompt, n: 1, size, quality, output_format: outputFormat, ...(args.background ? { background: args.background } : {}) };
-      const options = {
-        method: 'POST', headers: { Authorization: 'Bearer ' + key, 'X-Client-Request-Id': randomUUID() },
-        provider: ID, logBody: false, timeoutMs: 300000, maxResponseBytes: 80 * 1024 * 1024, ...(signal ? { signal } : {}),
+      const build = async sizeValue => {
+        const fields = { model, prompt, n: 1, size: sizeValue, quality, output_format: outputFormat, ...(args.background ? { background: args.background } : {}) };
+        const options = {
+          method: 'POST', headers: { Authorization: 'Bearer ' + key, 'X-Client-Request-Id': randomUUID() },
+          provider: ID, logBody: false, timeoutMs: 300000, maxResponseBytes: 80 * 1024 * 1024, ...(signal ? { signal } : {}),
+        };
+        if (references.length) {
+          const form = new FormData();
+          for (const [name, value] of Object.entries(fields)) form.append(name, String(value));
+          for (const reference of references) {
+            const stat = await fs.stat(reference);
+            if (!stat.isFile() || stat.size < 1 || stat.size > IMAGE_LIMIT) throw failure('Reference image size/type is invalid');
+            const bytes = await fs.readFile(reference), type = imageType(bytes);
+            if (!type) throw failure('Reference image must be PNG, JPEG or WebP');
+            form.append('image[]', new Blob([bytes], { type }), path.basename(reference));
+          }
+          options.form = form;
+        } else options.json = fields;
+        return options;
       };
-      if (references.length) {
-        const form = new FormData();
-        for (const [name, value] of Object.entries(fields)) form.append(name, String(value));
-        for (const reference of references) {
-          const stat = await fs.stat(reference);
-          if (!stat.isFile() || stat.size < 1 || stat.size > IMAGE_LIMIT) throw failure('Reference image size/type is invalid');
-          const bytes = await fs.readFile(reference), type = imageType(bytes);
-          if (!type) throw failure('Reference image must be PNG, JPEG or WebP');
-          form.append('image[]', new Blob([bytes], { type }), path.basename(reference));
-        }
-        options.form = form;
-      } else options.json = fields;
+      const url = BASE + '/images/' + (references.length ? 'edits' : 'generations');
+      let options = await build(size);
       signal?.throwIfAborted();
       submitted = true;
-      const result = await request(BASE + '/images/' + (references.length ? 'edits' : 'generations'), options);
+      let result;
+      try {
+        result = await request(url, options);
+      } catch (error) {
+        if (size === LEGACY_SIZE || !sizeRejected(error)) throw error;
+        emit({ jobId, level: 'warn', step: usageMeta.category === 'thumbnails' ? 'thumbnails' : 'image_generation',
+          message: `OpenAI refused size ${size} - sending the image once more with ${LEGACY_SIZE}.`, data: { provider: ID, model, size } });
+        size = LEGACY_SIZE;
+        options = await build(size);
+        signal?.throwIfAborted();
+        result = await request(url, options);
+      }
       received = true;
       recordUsage({ jobId, provider: ID, model, unit: 'images', quantity: 1, variant: quality,
-        meta: { ...usageMeta, endpoint: references.length ? 'edits' : 'generations', referenceCount: references.length,
+        meta: { ...usageMeta, endpoint: references.length ? 'edits' : 'generations', referenceCount: references.length, size,
           openaiUsage: result?.usage || null, costSource: 'configured-image-rate' } });
       if (result?.data?.length !== 1 || typeof result.data[0]?.b64_json !== 'string') throw failure('OpenAI completed without one image', true);
       const bytes = Buffer.from(result.data[0].b64_json, 'base64'), type = imageType(bytes);
@@ -130,4 +173,5 @@ function createOpenAIImagesRenderer({ request, download, recordUsage, emit = () 
   };
 }
 
-module.exports = { ID, MODEL, TRANSPARENT_MODEL, VERSION, createOpenAIImagesRenderer, wrapImageRoutes, wrapThumbnailRoutes };
+module.exports = { ID, MODEL, TRANSPARENT_MODEL, VERSION, LEGACY_SIZE, THUMB_WIDE_SIZE, sizeFor, sizeRejected, nativeWide,
+  createOpenAIImagesRenderer, wrapImageRoutes, wrapThumbnailRoutes };

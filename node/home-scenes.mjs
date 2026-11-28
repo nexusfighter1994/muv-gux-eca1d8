@@ -1,5 +1,5 @@
 import previewStore from './scene-preview-store.cjs';
-export const SCENE_CALLBACK_HASH='d834cb268ba773c4d95127d154bddb3f6bdcc9db776f044fffedc9bcb0781be2';
+export const SCENE_CALLBACK_HASH='d390afd09e1842a44a184d6445232fe520346071a25c7769148477e362a155b2';
 // Home gets the native analysis budget minus a reserve for the native fallback (server scenes
 // p95 36 s, max 85 s under full load, 2026-11-05). The former fixed 90 s cap timed out 5 of 8
 // Home attempts in the render phase, so their detection ran again on the saturated server.
@@ -14,7 +14,7 @@ export function wrapHomeScenes(original,d){
     check();
     const budgetMs=Math.min(HOME_SCENE_MAX_MS,Number(r.deadlineTs)-Date.now()-NATIVE_SCENE_RESERVE_MS);
     if(d.enabled()&&budgetMs>=15000){
-      scope.candidate=false;d.stats.attempted++;
+      /* 2026-11-28: keep scope.candidate=true so home-scenes obeys candidateCap and never starves video-trim/GTX 980 Ti */ d.stats.attempted++;
       try{
         const result=await d.runCli({...r,jobId:scope.jobId,budgetMs},signal);
         check();

@@ -31,7 +31,7 @@ const FLOOR_MB = 4096;
 const INSTALLED = Symbol.for('vidforge.small-steps.installed');
 
 // Exact source of the callback in the current bundle, plus its shape for other minifier names.
-const BAR_DETECT_SOURCES = ['()=>(u.detectBars||CKe)(me.clipPath,{durationSec:z})'];
+const BAR_DETECT_SOURCES = ['()=>(u.detectBars||grt)(he.clipPath,{durationSec:G})', '()=>(u.detectBars||CKe)(me.clipPath,{durationSec:z})'];
 const ID = '[a-zA-Z_$][\\w$]*';
 const BAR_DETECT_SHAPE = new RegExp(`^\\(\\)=>\\(${ID}\\.detectBars\\|\\|${ID}\\)\\(${ID}\\.clipPath,\\{durationSec:${ID}\\}\\)$`);
 

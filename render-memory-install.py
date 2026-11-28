@@ -27,10 +27,10 @@ def _v2_hook(gate, setter, state, check, limit, registry):
 def patch_node(text):
     if MARKER in text:
         return text
-    gates = list(re.finditer(r'async function ([\w$]+)\(\{key:([\w$]+),opKey:([\w$]+)=null,quality:([\w$]+)=null,lane:([\w$]+),jobId:([\w$]+)=null\}=\{\}\)\{', text))
+    gates = list(re.finditer(r'async function ([\w$]+)\(\{key:([\w$]+),opKey:([\w$]+)=null,quality:([\w$]+)=null,lane:([\w$]+),jobId:([\w$]+)=null(?:,active:[\w$]+=0)?\}=\{\}\)\{', text))
     setters = list(re.finditer(r'function ([\w$]+)\(([\w$]+)\)\{([\w$]+)=typeof \2=="function"\?\2:[\w$]+\}', text))
-    checks = list(re.finditer(r'function ([\w$]+)\(([\w$]+),([\w$]+),([\w$]+),([\w$]+)=\2,([\w$]+)=[\w$]+\(\3\)\)\{let ([\w$]+)=([\w$]+)\(\2\),', text))
-    pumps = list(re.finditer(r'async function [\w$]+\(([\w$]+)\)\{let ([\w$]+)=([\w$]+)\(\1\);if\(\2\.waiters\.length===0\)\{[^}]+\}let ([\w$]+)=([\w$]+)\(\1\);', text))
+    checks = list(re.finditer(r'function ([\w$]+)\(([\w$]+),([\w$]+),([\w$]+),([\w$]+)=\2,([\w$]+)=[\w$]+\(\3\)(?:,[\w$]+=!1)?\)\{let ([\w$]+)=([\w$]+)\(\2\),', text))
+    pumps = list(re.finditer(r'async function [\w$]+\(([\w$]+)\)\{let ([\w$]+)=([\w$]+)\(\1\);if\((?:[\w$]+\(\2\),)?\2\.waiters\.length===0\)\{[^}]+\}let ([\w$]+)=([\w$]+)\(\1\);', text))
     priorities = list(re.finditer(r'function ([\w$]+)\(([\w$]+)\)\{return ([\w$]+)\.get\(\2\)\?\.priority\?\?([\w$]+)\}', text))
     matches = [(gate, setter) for gate in gates for setter in setters
                if setter.group(1) + '(' + gate.group(1) + ')' in text]

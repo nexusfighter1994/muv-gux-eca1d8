@@ -277,3 +277,19 @@ test('normalization can use the PC directly without warming unused FFlow consume
   assert.equal(queue.stats().kinds['video-normalize'],1);
   assert.equal(queue.stats().queuedKinds['video-trim'],1);
 });
+
+test('candidate normalizes on Home follow the knob cap (default 2, owner 26.11.: 6)',async()=>{
+  const state={activeTotal:0,activeByResource:new Map(),waiters:[]};
+  let n=0,cap=6;const claimed=[];
+  const queue=module.createHomeQueue({getState:()=>state,getCapacity:()=>40,newNonce:()=>String(++n),memoryGate:async()=>true,
+    candidateCap:()=>cap,claim:(w,scope)=>{state.waiters.splice(state.waiters.indexOf(w),1);claimed.push(scope);}});
+  for(let i=0;i<10;i++)state.waiters.push({jobId:'j',resourceKey:'ffmpeg',homeKind:'video-normalize-candidate',priority:'1',seq:i});
+  state.waiters.push({jobId:'j',resourceKey:'ffmpeg',homeKind:'video-trim',priority:'2',seq:99});
+  await queue.drain();
+  assert.equal(claimed.filter(s=>s.candidate).length,6,'six candidates at once');
+  assert.equal(claimed.filter(s=>s.kind==='video-trim').length,1,'trims still pass');
+  assert.equal(queue.stats().candidateActive,6);
+  const reader=module.createCandidateCapReader({read:()=>'{"max": 6}'});assert.equal(reader(),6);
+  assert.equal(module.createCandidateCapReader({read:()=>{throw new Error('missing');}})(),2,'no knob = old cap 2');
+  assert.equal(module.createCandidateCapReader({read:()=>'{"max": 40}'})(),2,'out of range = old cap 2');
+});

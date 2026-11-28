@@ -13,7 +13,7 @@ const uncertainHome = {until: new Map(),
   has(key) { const t = this.until.get(key); if (t == null) return false; if (Date.now() >= t) { this.until.delete(key); return false; } return true; },
   add(key) { this.until.set(key, Date.now() + QUARANTINE_MS); }};
 const supported = new Set(['compositionHtml', 'renderOnlyHtml', 'assets', 'fps', 'resolution', 'workers',
-  'quality', 'format', 'timeoutMs', 'targetPath', 'workDir', 'signal', 'onProgress', 'onStatus']);
+  'quality', 'format', 'timeoutMs', 'stallTimeoutMs', 'targetPath', 'workDir', 'signal', 'onProgress', 'onStatus']);
 
 function eligible(o, kind, duration) {
   return kind === KIND && o.format === 'mov' && o.fps === 24 && o.resolution === '1920x1080'

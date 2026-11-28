@@ -14,12 +14,13 @@ def patch_node(text):
         if text.count(MARKER) != 1:
             raise RuntimeError('Required proc scan hook duplicated')
         return text
-    scan = re.findall(r'function [\w$]+\(\)\{if\(([\w$]+)\)return \1\(\);if\(process\.platform==="linux"\)\{let [\w$]+=[\w$]+\(\);if\([\w$]+\)return [\w$]+\}return [\w$]+\(\)\}', text)
+    scan = re.findall(r'function [\w$]+\(\)\{if\(([\w$]+)\)return \1\(\);if\(process\.platform==="linux"\)\{let [\w$]+=[\w$]+\(\);if\([\w$]+\)return [\w$]+\}return (?:Date\.now\(\)-[\w$]+\.at<=[\w$]+\?[\w$]+\.rows:null|[\w$]+\(\))\}', text)
     fas = re.findall(r'function [\w$]+\([\w$]+\)\{if\(([\w$]+)\)return \1\([\w$]+\);if\(([\w$]+)\|\|process\.platform!=="linux"\)return null;try\{let [\w$]+=[\w$]+\.readFileSync\(`/proc/\$\{[\w$]+\}/smaps_rollup`', text)
     if len(scan) != 1 or len(fas) != 1 or fas[0][1] != scan[0]:
         raise RuntimeError('Required proc scan fingerprint missing or ambiguous')
     table, reader = scan[0], fas[0][0]
-    init = f'{table}=null,{reader}=null;'
-    if text.count(init) != 1:
+    m_init = re.search(re.escape(f'{table}=null,{reader}=null') + r'([,;])', text)
+    if not m_init or len(re.findall(re.escape(f'{table}=null,{reader}=null') + r'[,;]', text)) != 1:
         raise RuntimeError('Required proc scan init missing or ambiguous')
-    return text.replace(init, f'{table}=__vfCustom.procScanTable??null,{reader}=__vfCustom.procScanPss??null;{MARKER}', 1)
+    sep = m_init.group(1)
+    return text.replace(m_init.group(0), f'{table}=__vfCustom.procScanTable??null,{reader}=__vfCustom.procScanPss??null{sep}{MARKER}', 1)

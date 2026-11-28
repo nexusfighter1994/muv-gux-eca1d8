@@ -25,7 +25,7 @@ def names(text):
     # The chunk renderer must really call that binding for a segment.
     if len(re.findall(r'await ' + re.escape(dispatch) + r'\(\{job:', text)) != 1:
         raise RuntimeError('auth retry fingerprint missing or ambiguous: segment dispatch call')
-    scheduler = _one(r'if\(([\w$]+)\.isJobAborted\(e\)\)\{let l=new Error\("Render job stopped"\)', text, 'scheduler')
+    scheduler = _one(r'if\(([\w$]+)\.isJobAborted\(e\)\)\{let [\w$]+=new Error\("Render job stopped"\)', text, 'scheduler')
     return {'dispatch': dispatch, 'source': source, 'scheduler': scheduler}
 
 

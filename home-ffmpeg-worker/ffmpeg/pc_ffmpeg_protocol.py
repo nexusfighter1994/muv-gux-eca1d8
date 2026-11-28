@@ -28,7 +28,7 @@ FILTERS = {'scale', 'scale2ref', 'crop', 'pad', 'setsar', 'setdar', 'fps', 'setp
            'minterpolate', 'tmix', 'tblend', 'settb', 'atrim', 'asetpts', 'aresample',
            'aformat', 'anull', 'apad', 'afade', 'volume', 'amix', 'amerge', 'asplit',
            'adelay', 'atempo', 'loudnorm', 'highpass', 'lowpass', 'acompressor', 'alimiter',
-           'setparams', 'anullsrc'}
+           'setparams', 'anullsrc', 'lutyuv'}
 FILE_NAME = re.compile(r'@[0-9]+\.(?:mp4|mov|mkv|webm|png|jpg|jpeg|webp|bmp|mp3|wav|m4a|aac|flac)', re.I)
 OUTPUT_NAME = re.compile(r'output\.(?:mp4|png|jpg|jpeg|wav|mp3|m4a|aac|flac)')
 

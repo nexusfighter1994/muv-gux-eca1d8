@@ -577,3 +577,137 @@ test('brollAboveFfmpeg 0 = no gate: a running pod keeps b-roll work at any queue
   assert.strictEqual(P.wantedWorkloads(d, 2629, {}, 0).brollAnalysis, true);
   assert.strictEqual(P.wantedWorkloads(d, 500, {}, 0).brollAnalysis, false);
 });
+
+test('podDemand: overflow trims count as waiting work only while no pod is live (23.11.)', () => {
+  const ready = { state: 'ready' }, booting = { state: 'booting' }, gone = { state: 'terminated' };
+  assert.strictEqual(P.podDemand({ poolWaiters: 0, rescueWaiting: 0, overflowLocal: 388, pods: [] }), 388, 'pure ffmpeg jam, no pod: the overflow is the demand');
+  assert.strictEqual(P.podDemand({ poolWaiters: 2, rescueWaiting: 5, overflowLocal: 10, pods: [gone] }), 17);
+  assert.strictEqual(P.podDemand({ poolWaiters: 2, rescueWaiting: 5, overflowLocal: 388, pods: [ready] }), 7, 'a ready pod: overflow is Home share, not demand');
+  assert.strictEqual(P.podDemand({ poolWaiters: 0, rescueWaiting: 0, overflowLocal: 388, pods: [booting] }), 0, 'a booting pod: no second spawn from the overflow');
+  assert.strictEqual(P.podDemand({ overflowLocal: 388, pods: [], spinups: 1 }), 0, 'a create in progress: no second spawn');
+  assert.strictEqual(P.podDemand({ overflowLocal: -5 }), 0);
+  assert.strictEqual(P.podDemand(), 0);
+  // with no pod the planner needs scaleUpQueued (8) waiting
+  const cfg = { maxHourlySpend: 0.5, maxPods: 6, scaleUpQueued: 8, renderMinutes: 6, minVcpuPerGpu: 16 };
+  const offer = { id: 'NVIDIA GeForce RTX 3090 Ti', displayName: 'RTX 3090 Ti', cloudType: 'COMMUNITY', price: 0.27, memoryInGb: 24 };
+  const st = {};
+  assert.strictEqual(P.planPods({ pods: [], waiting: P.podDemand({ overflowLocal: 7 }), offers: [offer], now: 0 }, cfg, st).spawn, false);
+  assert.strictEqual(P.planPods({ pods: [], waiting: P.podDemand({ overflowLocal: 388 }), offers: [offer], now: 0 }, cfg, st).spawn, true);
+});
+
+// 24.11. (owner: "Fix es jetzt"): scale-ups from a stale offer cache never reached a create and left no log line.
+test('fresh offers: a start from offers older than 90 s is deferred and the offers are fetched again first', async () => {
+  const pods = [{ id: 'a', gpuType: 'NVIDIA RTX 4000 Ada Generation', cloudType: 'SECURE', costPerHr: 0.28, vramGb: 20, state: 'ready', inflight: 8, safeConcurrency: 8, image: 'img', createdAt: '2026-11-24T12:10:00Z', readyAt: '2026-11-24T12:33:00Z', capabilities: { render: true } }];
+  const pool = { pods, waiters: [], spinups: new Set() };
+  const spun = []; let asked = 0; let clock = 200000;
+  let s = { gpuFfmpegEnabled: true, workloads: { compositions: true, brollAnalysis: true, siglip: true, animations: true, infographics: true }, maxFfmpegPods: 1 };
+  const native = { lane: k => ({ waiters: new Array(k === 'render' ? 1000 : 10) }), settings: () => s, saveSettings: p => { s = { ...s, ...p }; }, pool: () => pool,
+    spin: j => { spun.push(j); }, getGpuList: () => async () => { asked++; globalThis.__vfRunpodOffers = { at: clock, list: [offer('NVIDIA GeForce RTX 3080 Ti', 'COMMUNITY', 0.18, 12)] }; return []; } };
+  globalThis.__vfRunpodOffers = { at: 0, list: [offer('NVIDIA GeForce RTX 3080 Ti', 'COMMUNITY', 0.18, 12)] };
+  globalThis.__vfPodRescue = { stats: () => ({ waiting: 500 }), rescue: { entries: [{ jobId: 'job-1', done: false }] } };
+  try {
+    const cfg = { ...P.DEFAULTS, liveVcpu: false, maxHourlySpend: 0.5, minVcpuPerGpu: 4, minVramGb: 8, controller: { ...P.DEFAULTS.controller, combined: true } };
+    const stats = {};
+    const c = P.createController(native, () => cfg, stats, () => {}, () => clock);
+    c.tick();
+    assert.deepStrictEqual(spun, [], 'no start from a 200 s old offer');
+    assert.strictEqual(stats.spawnDeferred, 1);
+    assert.match(stats.lastPlan.deferred, /200 s/);
+    await new Promise(r => setImmediate(r));
+    assert.ok(asked >= 1, 'offers fetched again');
+    assert.strictEqual(s.maxFfmpegPods, 1, 'no extra pod slot opened for a deferred start');
+    clock += 60000;
+    globalThis.__vfRunpodOffers.at = clock - 30000;
+    c.tick();
+    assert.deepStrictEqual(spun, ['job-1'], 'started with a fresh offer');
+  } finally { delete globalThis.__vfRunpodOffers; delete globalThis.__vfPodRescue; }
+});
+
+test('a spin-up that ends without a new pod is logged with the offer it wanted; a refused start too', async () => {
+  const pods = [{ id: 'a', gpuType: 'NVIDIA RTX 4000 Ada Generation', cloudType: 'SECURE', costPerHr: 0.28, vramGb: 20, state: 'ready', inflight: 8, safeConcurrency: 8, image: 'img', createdAt: '2026-11-24T12:10:00Z', readyAt: '2026-11-24T12:33:00Z', capabilities: { render: true } }];
+  const pool = { pods, waiters: [], spinups: new Set() };
+  let s = { gpuFfmpegEnabled: true, workloads: { compositions: true, brollAnalysis: true, siglip: true, animations: true, infographics: true }, maxFfmpegPods: 1 };
+  let finish; const logs = [];
+  const native = { lane: k => ({ waiters: new Array(k === 'render' ? 1000 : 10) }), settings: () => s, saveSettings: p => { s = { ...s, ...p }; }, pool: () => pool,
+    spin: () => { const p = new Promise(r => { finish = r; }); pool.spinups.add(p); } };
+  globalThis.__vfRunpodOffers = { at: 1000, list: [offer('NVIDIA GeForce RTX 3080 Ti', 'COMMUNITY', 0.18, 12)] };
+  globalThis.__vfPodRescue = { stats: () => ({ waiting: 500 }), rescue: { entries: [{ jobId: 'job-1', done: false }] } };
+  try {
+    const cfg = { ...P.DEFAULTS, liveVcpu: false, maxHourlySpend: 0.5, minVcpuPerGpu: 4, minVramGb: 8, controller: { ...P.DEFAULTS.controller, combined: true } };
+    const stats = {};
+    const c = P.createController(native, () => cfg, stats, m => logs.push(m), () => 1000);
+    c.tick();
+    pool.spinups.clear();
+    finish();
+    await new Promise(r => setImmediate(r));
+    assert.ok(logs.some(m => /spin-up ended without a pod \(offer .*RTX 3080 Ti COMMUNITY \$0\.18/.test(m)), logs.join(' | '));
+    assert.strictEqual(stats.spinFails, 1);
+    // refused: the stock spin-up adds nothing
+    native.spin = () => {};
+    const stats2 = {}; const logs2 = [];
+    const c2 = P.createController(native, () => cfg, stats2, m => logs2.push(m), () => 1000);
+    c2.tick();
+    assert.ok(logs2.some(m => /start refused by the stock spin-up/.test(m)), logs2.join(' | '));
+  } finally { delete globalThis.__vfRunpodOffers; delete globalThis.__vfPodRescue; }
+});
+
+// 24.11. owner: "eine schwächere ... soll er automatisch auswählen nach 5 min wenn keine gute da ist einfach die billigste".
+test('good-or-cheapest: only >= 16 GB GPUs while one fits; none for 5 min -> the cheapest that fits; wait resets', () => {
+  const cfg = { ...P.DEFAULTS };
+  const st = { noGoodSince: null, mode: null };
+  const weak = [offer('NVIDIA GeForce RTX 3080 Ti', 'COMMUNITY', 0.18, 12), offer('NVIDIA GeForce RTX 3070', 'COMMUNITY', 0.13, 8)];
+  const good = offer('NVIDIA RTX A4000', 'SECURE', 0.25, 16);
+  assert.deepStrictEqual(P.goodOrCheapest([...weak, good], cfg, st, 0).map(x => x.id), ['NVIDIA RTX A4000']);
+  assert.strictEqual(st.mode, 'good');
+  assert.deepStrictEqual(P.goodOrCheapest(weak, cfg, st, 1000), [], 'no good one: wait');
+  assert.strictEqual(st.mode, 'waiting'); assert.strictEqual(st.noGoodSince, 1000);
+  assert.deepStrictEqual(P.goodOrCheapest(weak, cfg, st, 1000 + 4 * 60000), [], 'still waiting after 4 min');
+  assert.deepStrictEqual(P.goodOrCheapest(weak, cfg, st, 1000 + 5 * 60000).map(x => x.id), ['NVIDIA GeForce RTX 3070', 'NVIDIA GeForce RTX 3080 Ti'], 'after 5 min: cheapest first');
+  assert.strictEqual(st.mode, 'cheapest');
+  assert.deepStrictEqual(P.goodOrCheapest([...weak, good], cfg, st, 1000 + 6 * 60000).map(x => x.id), ['NVIDIA RTX A4000'], 'a good one is back: only good ones');
+  assert.strictEqual(st.noGoodSince, null);
+  assert.deepStrictEqual(P.goodOrCheapest([], cfg, st, 0), []);
+  assert.deepStrictEqual(P.goodOrCheapest(weak, { ...cfg, fallbackAfterMin: 0 }, { noGoodSince: null }, 5).map(x => x.price), [0.13, 0.18], 'fallbackAfterMin 0 = at once');
+});
+
+test('good-or-cheapest in the GPU list: the create list and the planning cache follow it; budget decides what is "there"', async () => {
+  const cfg = { ...P.DEFAULTS, enabled: true, maxHourlySpend: 0.5, maxPods: 6, liveVcpu: false, minVramGb: 8 };
+  const pods = [{ id: 'a', state: 'ready', costPerHr: 0.28 }];
+  globalThis.__vfRunpodGoodState.noGoodSince = null;
+  // the only good one (0.28) does not fit 0.50 - 0.28 -> counts as "no good one there"
+  const offers = [offer('NVIDIA RTX 4000 Ada Generation', 'SECURE', 0.28, 20), offer('NVIDIA GeForce RTX 3070', 'COMMUNITY', 0.13, 8), offer('NVIDIA GeForce RTX 3080 Ti', 'COMMUNITY', 0.18, 12)];
+  const gl = P.wrapGpuList(async () => offers, () => cfg, null, () => pods);
+  assert.deepStrictEqual(await gl({ settings: {} }), [], 'waits first');
+  assert.strictEqual(globalThis.__vfRunpodOffers.mode, 'waiting');
+  assert.deepStrictEqual(globalThis.__vfRunpodOffers.list, [], 'planner sees nothing to start');
+  globalThis.__vfRunpodGoodState.noGoodSince = Date.now() - 6 * 60000;
+  assert.deepStrictEqual((await gl({ settings: {} })).map(x => x.price), [0.13, 0.18], 'after 5 min: cheapest that fits');
+  assert.strictEqual(globalThis.__vfRunpodOffers.mode, 'cheapest');
+  assert.strictEqual(globalThis.__vfRunpodOffers.list[0].price, 0.13);
+  // no pod yet: the good one fits -> only it
+  const gl2 = P.wrapGpuList(async () => offers, () => cfg, null, () => []);
+  assert.deepStrictEqual((await gl2({ settings: {} })).map(x => x.memoryInGb), [20]);
+  assert.strictEqual(globalThis.__vfRunpodGoodState.noGoodSince, null);
+  const off = P.wrapGpuList(async () => offers, () => ({ ...cfg, goodFallback: false }), null, () => []);
+  assert.strictEqual((await off({ settings: {} })).length, 3, 'goodFallback false = old behaviour');
+  delete globalThis.__vfRunpodOffers; globalThis.__vfRunpodGoodState.noGoodSince = null;
+});
+
+test('planner: the 5-min wait only runs while work waits for a pod', () => {
+  const pool = { pods: [], waiters: [], spinups: new Set() };
+  let s = { gpuFfmpegEnabled: true, workloads: { compositions: true, brollAnalysis: true, siglip: true, animations: true, infographics: true }, maxFfmpegPods: 1 };
+  let rescue = 0;
+  const native = { lane: k => ({ waiters: new Array(k === 'render' ? 1000 : 10) }), settings: () => s, saveSettings: p => { s = { ...s, ...p }; }, pool: () => pool, spin: () => {} };
+  globalThis.__vfRunpodOffers = { at: 0, list: [], mode: 'waiting' };
+  globalThis.__vfPodRescue = { stats: () => ({ waiting: rescue }), rescue: { entries: [] } };
+  try {
+    const cfg = { ...P.DEFAULTS, liveVcpu: false, controller: { ...P.DEFAULTS.controller, combined: true } };
+    const c = P.createController(native, () => cfg, {}, () => {}, () => 1000);
+    globalThis.__vfRunpodGoodState.noGoodSince = 5;
+    c.tick();
+    assert.strictEqual(globalThis.__vfRunpodGoodState.noGoodSince, null, 'no demand: the wait starts over');
+    rescue = 500; globalThis.__vfRunpodGoodState.noGoodSince = 5;
+    c.tick();
+    assert.strictEqual(globalThis.__vfRunpodGoodState.noGoodSince, 5, 'demand: the wait keeps running');
+  } finally { delete globalThis.__vfRunpodOffers; delete globalThis.__vfPodRescue; globalThis.__vfRunpodGoodState.noGoodSince = null; }
+});

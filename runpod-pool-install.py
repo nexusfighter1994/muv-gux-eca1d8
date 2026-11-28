@@ -25,13 +25,13 @@ def names(text):
     n = {
         'box': box,
         'timing': _one(r'([\w$]+)=\{statusPollMs:5e3,healthPollMs:1e4,', text, 'pod timing'),
-        'offers': _one(r'([\w$]+)=\d+,[\w$]+=new Set\(\["terminated","lost","create_failed","boot_timeout","heartbeat_timeout"\]\)', text, 'offer count'),
-        'gpuList': _one(r'async function ([\w$]+)\(\{settings:e=[\w$]+\(\)\}=\{\}\)\{let t=[\w$]+\(\),r=e\.allowCommunityCloud!==!1', text, 'gpu list'),
-        'kt': _one(r'a=await ([\w$]+)\(`\$\{[\w$]+\}/pods`,\{method:"POST",headers:', text, 'pod create request'),
+        'offers': _one(r'Object\.freeze\(\{fflow:8e3,siglip:8001,render:8002\}\),([\w$]+)=\d+,', text, 'offer count'),
+        'gpuList': None,
+        'kt': _one(r'[\w$]+=await ([\w$]+)\(`\$\{[\w$]+\}/pods`,\{method:"POST",headers:', text, 'pod create request'),
         'api': _one(r'([\w$]+)=\{acquire:[\w$]+,registerJob:', text, 'pool api'),
         'pool': _one(r'([\w$]+)=\{pods:\[\],waiters:\[\],spinups:new Set,activeJobs:new Set', text, 'pool state'),
         'readyPods': _one(r'function ([\w$]+)\(\)\{return [\w$]+\.pods\.filter\(e=>e\.state==="ready"\)\}', text, 'ready pods'),
-        'podUsable': _one(r'function ([\w$]+)\(e,t=[\w$]+\(\)\)\{return e\.image===[\w$]+\(\)&&e\.costPerHr<=', text, 'usable pod'),
+        'podUsable': _one(r'function ([\w$]+)\(e,t=[\w$]+\(\)\)\{return(?:![\w$]+\(e,t\)&&)?e\.image===[\w$]+\(\)&&e\.costPerHr<=', text, 'usable pod'),
         'freePod': _one(r'function ([\w$]+)\(e\)\{return e\.filter\(t=>t\.state==="ready"&&t\.inflight<', text, 'free pod'),
         'settings': _one(r'function ([\w$]+)\(\)\{let\{ffmpegImage:e,\.\.\.t\}=[\w$]+\(\)\.runpod\|\|\{\};', text, 'runpod settings'),
         'saveSettings': _one(r'function ([\w$]+)\(e\)\{let\{ffmpegImage:t,\.\.\.r\}=e\|\|\{\};[\w$]+\(\{runpod:\{\.\.\.', text, 'save runpod settings'),
@@ -40,10 +40,19 @@ def names(text):
         'spin': _one(r'function ([\w$]+)\(e\)\{[\w$]+\(\),[\w$]+\(\);let t=[\w$]+\.waiters\[0\]\?\.jobId\|\|e,r=', text, 'pod spin-up'),
         'lane': _one(r'function ([\w$]+)\(([\w$]+)\)\{let ([\w$]+)=[\w$]+\.get\(\2\);return \3\|\|\(\3=\{activeTotal:0,activeByJob:new Map', text, 'lane state')[0],
     }
-    key, kt2, gql_url = _one(r'let t=([\w$]+)\(\),r=e\.allowCommunityCloud!==!1,o=await ([\w$]+)\(([\w$]+),\{method:"POST",json:\{query:`query GpuTypes', text, 'gpu list request')
-    n['key'], n['gqlUrl'] = key, gql_url
+    v2_gl = re.findall(r'async function ([\w$]+)\(\{settings:e=[\w$]+\(\)\}=\{\}\)\{return\(await ([\w$]+)\(e\)\)\.available\}', text)
+    if len(v2_gl) == 1:
+        n['fetchOffers'], n['gpuList'] = v2_gl[0]
+        n['key'] = _one(r'async function ' + re.escape(n['gpuList']) + r'\(e\)\{let t=([\w$]+)\(\),n=e\.allowCommunityCloud!==!1', text, 'v2 api key')
+        n['headers'] = _one(r'/catalog/gpus\?\$\{[\w$]+\}`,\{headers:([\w$]+)\(e\),provider:"runpod"', text, 'v2 headers')
+        n['gqlUrl'] = '"https://api.runpod.io/graphql"'
+    else:
+        n['gpuList'] = _one(r'async function ([\w$]+)\(\{settings:e=[\w$]+\(\)\}=\{\}\)\{let t=[\w$]+\(\),r=e\.allowCommunityCloud!==!1', text, 'gpu list')
+        n['fetchOffers'] = None
+        key, kt2, gql_url = _one(r'let t=([\w$]+)\(\),r=e\.allowCommunityCloud!==!1,o=await ([\w$]+)\(([\w$]+),\{method:"POST",json:\{query:`query GpuTypes', text, 'gpu list request')
+        n['key'], n['gqlUrl'] = key, gql_url
+        n['headers'] = _one(r'`\},headers:([\w$]+)\(t\),provider:"runpod",timeoutMs:[\w$]+\.requestTimeoutMs\}\),i=[\w$]+\(e\),s=\[\];for\(let a of o\?\.data\?\.gpuTypes', text, 'graphql headers')
     n['renderFetch'] = _one(r'([\w$]+)=\{fn:\(\.\.\.e\)=>globalThis\.fetch\(\.\.\.e\)\}', text, 'render agent fetch')
-    n['headers'] = _one(r'`\},headers:([\w$]+)\(t\),provider:"runpod",timeoutMs:[\w$]+\.requestTimeoutMs\}\),i=[\w$]+\(e\),s=\[\];for\(let a of o\?\.data\?\.gpuTypes', text, 'graphql headers')
     return n
 
 
@@ -59,6 +68,7 @@ def patch_node(text):
         f'ready:()=>{obj(n["api"])}&&{obj(n["timing"])}&&{obj(n["box"])}&&{obj(n["pool"])},'
         f'pool:()=>{n["pool"]},timing:()=>{n["timing"]},overrideBox:()=>{n["box"]},setOfferCount:v=>{{{n["offers"]}=v}},'
         f'getKt:()=>{n["kt"]},setKt:f=>{{{n["kt"]}=f}},getGpuList:()=>{n["gpuList"]},setGpuList:f=>{{{n["gpuList"]}=f}},'
+        f'{("fetchOffers:s=>" + n["fetchOffers"] + "({settings:s}),") if n.get("fetchOffers") else ""}'
         f'api:()=>{n["api"]},readyPods:()=>{n["readyPods"]}(),podUsable:p=>{n["podUsable"]}(p),freePod:l=>{n["freePod"]}(l),'
         f'settings:()=>{n["settings"]}(),saveSettings:p=>{n["saveSettings"]}(p),lane:k=>{n["lane"]}(k),terminatePod:(p,r)=>{n["terminate"]}(p,r),reprobe:p=>{n["reprobe"]}(p),spin:j=>{n["spin"]}(j),'
         f'renderFetchBox:()=>{n["renderFetch"]},'

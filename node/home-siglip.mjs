@@ -14,6 +14,11 @@ import timeouts from './home-load-timeouts.cjs';
 
 export function isHomeSiglipEmbedCallback(callback){
   return [
+    "()=>k.runSeparate(\"siglip embed/rank\",MQt(),Fe=>$({query:t,...G?{extraQueries:[...Array.isArray(y)?y:[],r].filter(Boolean),negativeQueries:NEe(tKe,w)}:w?.lookAlikes?.length?{negativeQueries:NEe([],w)}:{},shots:ie,deadlineTs:Fe,signal:I}))",
+    "()=>(a.embedAndRank||DG)({query:Fe[0]||b,extraQueries:[...Fe.slice(1),b].filter(Boolean),negativeQueries:NEe(tKe,g),shots:ma.map(Pf=>({shot_id:Pf.index,start_sec:0,end_sec:0,duration_sec:0,thumbnail_url:Pf.thumbnailUrl})),deadlineTs:Date.now()+3e4})",
+    "()=>(a.embedAndRank||DG)({query:Fe[0]||b,extraQueries:[...Fe.slice(1),b].filter(Boolean),negativeQueries:NEe(tKe,g),shots:ma.map(Pf=>({shot_id:Pf.index,start_sec:0,end_sec:0,duration_sec:0,thumbnail_url:Pf.thumbnailUrl})),deadlineTs:Date.now()+9e4})", // vf-custom:siglip-rank-deadlines-v1
+    "()=>(a.embedAndRank||DG)({query:Ze,extraQueries:[...wt.slice(1),...kt,b].filter(Boolean),negativeQueries:NEe(pe?tKe:[],g),shots:sr,deadlineTs:Date.now()+12e4})",
+    "()=>(a.embedAndRank||DG)({query:Ze,extraQueries:[...wt.slice(1),...kt,b].filter(Boolean),negativeQueries:NEe(pe?tKe:[],g),shots:sr,deadlineTs:Date.now()+24e4})", // vf-custom:siglip-rank-deadlines-v1
     '()=>k.runSeparate("siglip embed/rank",J4t(),Ne=>M({query:t,...F?{extraQueries:[...Array.isArray(y)?y:[],r].filter(Boolean),negativeQueries:gxe(yWe,E)}:E?.lookAlikes?.length?{negativeQueries:gxe([],E)}:{},shots:ce,deadlineTs:Ne,signal:I}))',
     '()=>(s.embedAndRank||I9)({query:Ne[0]||b,extraQueries:[...Ne.slice(1),b].filter(Boolean),negativeQueries:gxe(yWe,g),shots:Tn.map(Ra=>({shot_id:Ra.index,start_sec:0,end_sec:0,duration_sec:0,thumbnail_url:Ra.thumbnailUrl})),deadlineTs:Date.now()+3e4})',
     '()=>(s.embedAndRank||I9)({query:Ne[0]||b,extraQueries:[...Ne.slice(1),b].filter(Boolean),negativeQueries:gxe(yWe,g),shots:Tn.map(Ra=>({shot_id:Ra.index,start_sec:0,end_sec:0,duration_sec:0,thumbnail_url:Ra.thumbnailUrl})),deadlineTs:Date.now()+9e4})', // vf-custom:siglip-rank-deadlines-v1
@@ -129,10 +134,10 @@ export function installHomeSiglipAdmission({scheduler,getState,getContext,claim,
   const admission=getAdmission();
   setAdmission(function(lane,...args){return lane==='siglip'?queue.serverView(()=>admission.call(this,lane,...args)):admission.call(this,lane,...args);});
   const release=getRelease();
-  setRelease(function(lane,jobId,success,resource,boosted){
+  setRelease(function(lane,jobId,success,resource,boosted,...rest){
     boosted=siglipNativeCap.releaseToken(lane,boosted);
     if(lane==='siglip'&&queue.validScope(boosted)){queue.release(boosted,success);boosted=false;}
-    return release.call(this,lane,jobId,success,resource,boosted);
+    return release.call(this,lane,jobId,success,resource,boosted,...rest);
   });
   const sampler=getSlotMeasurer();
   setSlotMeasurer(function(request){

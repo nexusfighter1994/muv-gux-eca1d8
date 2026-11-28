@@ -6,12 +6,15 @@ import math
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import time
 
-from pc_node_normalize_cli import decode_request, run_request, _load_hook, GPU_POLICY
+from pc_node_normalize_cli import decode_request, _load_hook, GPU_POLICY
 from pc_node_media_recipes import classify_argv
+
+MEDIA_DEADLINE_SECONDS = 480
 
 
 def _path(value, root, source=False):
@@ -46,7 +49,7 @@ def qualify(request, *, probe=probe_media, classify=classify_argv):
     kind = classify(args)
     if not kind or not isinstance(options, dict) or set(options) != {'timeoutMs'}:
         raise ValueError('Unknown recipe')
-    if type(options['timeoutMs']) is not int or not 1 <= options['timeoutMs'] <= 600000:
+    if type(options['timeoutMs']) is not int or not 1 <= options['timeoutMs'] <= 900000:
         raise ValueError('Invalid deadline')
     data = Path(os.environ.get('DATA_DIR', '/data'))
     if not data.is_absolute() or '..' in data.parts or (data / 'projects').is_symlink():
@@ -74,6 +77,9 @@ def qualify(request, *, probe=probe_media, classify=classify_argv):
     if not math.isfinite(duration) or not .05 <= duration <= 600:
         raise ValueError('Unsupported duration')
     remote = list(args)
+    # Ensure -y is present so Home NVENC error-21 retries can safely overwrite an empty 0-byte output.mp4.
+    if not remote or remote[0] != '-y':
+        remote.insert(0, '-y')
     # Make only already-proven output defaults explicit for the NVENC policy.
     extra = []
     for flag, value in [('-r', '24'), ('-pix_fmt', 'yuv420p'), ('-crf', '18')]:
@@ -86,6 +92,10 @@ def qualify(request, *, probe=probe_media, classify=classify_argv):
 @contextmanager
 def gpu_only_transport(hook):
     original_http, original_selector = hook.http_request, hook.select_gpu_policy
+    has_big = hasattr(hook, 'acquire_big_slot')
+    original_big = getattr(hook, 'acquire_big_slot', None)
+    has_deadline = hasattr(hook, 'render_deadline')
+    original_deadline = getattr(hook, 'render_deadline', None)
 
     def select(payload, output, health):
         if (health.get('protocolVersion', 1) < 2 or not health.get('nvencReady')
@@ -93,7 +103,7 @@ def gpu_only_transport(hook):
             raise RuntimeError('GPU unavailable')
         payload['gpuPolicy'] = GPU_POLICY
 
-    def http(url, token, method, path, data=None, timeout=5):
+    def http(url, token, method, path, data=None, timeout=15):
         result = original_http(url, token, method, path, data, timeout)
         if method == 'POST' and path == '/renders' and result.get('lane') != 'gpu':
             identifier = result.get('id')
@@ -105,11 +115,30 @@ def gpu_only_transport(hook):
                 raise RuntimeError('Unverified GPU result')
         return result
 
+    def wait_big_slot():
+        deadline = time.monotonic() + 15.0
+        while True:
+            slot = original_big()
+            if slot is not None or time.monotonic() >= deadline:
+                return slot
+            time.sleep(0.15)
+
+    def media_render_deadline(timeout):
+        return min(float(MEDIA_DEADLINE_SECONDS), max(1.0, float(timeout or MEDIA_DEADLINE_SECONDS)))
+
     hook.http_request, hook.select_gpu_policy = http, select
+    if has_big and callable(original_big):
+        hook.acquire_big_slot = wait_big_slot
+    if has_deadline and callable(original_deadline):
+        hook.render_deadline = media_render_deadline
     try:
         yield
     finally:
         hook.http_request, hook.select_gpu_policy = original_http, original_selector
+        if has_big:
+            hook.acquire_big_slot = original_big
+        if has_deadline:
+            hook.render_deadline = original_deadline
 
 
 async def offload(request, *, hook=None, probe=probe_media, classify=classify_argv):
@@ -121,12 +150,38 @@ async def offload(request, *, hook=None, probe=probe_media, classify=classify_ar
     started = time.monotonic()
     with gpu_only_transport(hook):
         result = await hook.try_offload(['ffmpeg', *recipe['argv']], roots=[recipe['root']],
-            timeout=180, expected_duration=recipe['duration'])
+            timeout=MEDIA_DEADLINE_SECONDS, expected_duration=recipe['duration'])
     if result != (0, 'PC boost gpu output verified') or not recipe['output'].is_file():
         return {'offloaded': False, 'metadata': {'reason': 'unavailable'}}
     return {'offloaded': True, 'metadata': {'verified': True, 'lane': 'gpu',
         'gpuPolicy': GPU_POLICY, 'recipe': recipe['kind'], 'expectedDuration': recipe['duration'],
         'elapsedMs': round((time.monotonic() - started) * 1000)}}
+
+
+async def run_request(request, *, attempt=offload, timeout=MEDIA_DEADLINE_SECONDS):
+    loop = asyncio.get_running_loop()
+    task = asyncio.create_task(attempt(request))
+    installed = []
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, task.cancel)
+            installed.append(sig)
+        except (NotImplementedError, RuntimeError):
+            pass
+    try:
+        return await asyncio.wait_for(task, timeout=min(timeout, MEDIA_DEADLINE_SECONDS))
+    except asyncio.TimeoutError:
+        return {'offloaded': False, 'metadata': {'reason': 'timeout'}}
+    except asyncio.CancelledError:
+        return {'offloaded': False, 'metadata': {'reason': 'cancelled'}}
+    except Exception as exc:
+        return {'offloaded': False, 'metadata': {'reason': 'unavailable', 'errorType': type(exc).__name__}}
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        for sig in installed:
+            loop.remove_signal_handler(sig)
 
 
 def main():
@@ -135,7 +190,7 @@ def main():
             raise ValueError('One payload required')
         request = decode_request(sys.argv[1])
         with redirect_stdout(sys.stderr):
-            result = asyncio.run(run_request(request, attempt=offload))
+            result = asyncio.run(run_request(request, attempt=offload, timeout=MEDIA_DEADLINE_SECONDS))
     except Exception as exc:
         result = {'offloaded': False, 'metadata': {'reason': 'unavailable', 'errorType': type(exc).__name__}}
     print(json.dumps(result, separators=(',', ':')))

@@ -11,6 +11,17 @@ export function nativeNormalizeRequest({command,timeoutMs}){
     const keys=['-threads','-filter_threads','-filter_complex_threads'];
     if(!keys.every((key,index)=>argv[index*2]===key&&/^[1-9][0-9]?$/.test(argv[index*2+1])))return null;
     argv.splice(0,6);
+  }else if(argv[0]==='-filter_threads'){
+    const keys=['-filter_threads','-filter_complex_threads'];
+    if(!keys.every((key,index)=>argv[index*2]===key&&/^[1-9][0-9]?$/.test(argv[index*2+1])))return null;
+    argv.splice(0,4);
+    const cleaned=[];
+    for(let i=0;i<argv.length;i++){
+      if(argv[i]==='-threads'&&i+1<argv.length&&/^[1-9][0-9]?$/.test(argv[i+1])
+          &&(argv[i+2]==='-i'||i+2===argv.length-1)){i++;continue;}
+      cleaned.push(argv[i]);
+    }
+    return {argv:cleaned,options:{timeoutMs}};
   }
   return {argv,options:{timeoutMs}};
 }

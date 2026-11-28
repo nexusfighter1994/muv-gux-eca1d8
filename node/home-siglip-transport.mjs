@@ -3,14 +3,36 @@ import healthFastpath from './siglip-health-fastpath.cjs';
 import localImages from './siglip-local-images.cjs';
 import timeouts from './home-load-timeouts.cjs';
 const sharedImagePreparer=preparerModule.createImagePreparer();
+if(typeof sharedImagePreparer.stats==='function')globalThis.__vfHomeSiglipImagePreparerStats=sharedImagePreparer.stats;
+// vf-custom:siglip-503-retry-v1 (2026-11-28): bounded jittered retry on transient Home PC HTTP 503
+// (slot busy) and remove stale 5s-cached health.active_tasks pre-rejection before POST /rank.
+// vf-custom:image-preparer-local-fastpath-v1 (2026-11-28): local FFlow reads bypass WAN semaphore;
+// external WAN image URLs use timeoutsModule.imageTimeoutMs(target) (25 s vs 180 s local).
+export const RETRY_503_MAX=4;
+export const RETRY_503_BASE_MS=500;
+export const RETRY_503_STEP_MS=250;
+export const RETRY_503_JITTER_MS=300;
+const RETRY_503_MIN_REMAINING_MS=500;
+const defaultRetry503Delay=attempt=>RETRY_503_BASE_MS+attempt*RETRY_503_STEP_MS+Math.floor(Math.random()*RETRY_503_JITTER_MS);
 
-export function createHomeSiglipRankSender({getScope,budget,readConfig,readToken,readTransfer,url,fflow,fetcher=fetch,prepareImages=sharedImagePreparer}){
+function sleepSignal(ms,signal){
+  if(signal.aborted)return Promise.reject(signal.reason);
+  return new Promise((resolve,reject)=>{
+    const onAbort=()=>{clearTimeout(t);reject(signal.reason);};
+    const t=setTimeout(()=>{signal.removeEventListener('abort',onAbort);resolve();},ms);
+    t.unref?.();
+    signal.addEventListener('abort',onAbort,{once:true});
+  });
+}
+
+export function createHomeSiglipRankSender({getScope,budget,readConfig,readToken,readTransfer,url,fflow,fetcher=fetch,prepareImages=sharedImagePreparer,localImagesModule=localImages,timeoutsModule=timeouts,retry503Max=RETRY_503_MAX,retry503Delay=defaultRetry503Delay}){
   fetcher=healthFastpath.createHealthFetch({url,fetcher});
-  const imageFetcher=localImages.createLocalImageFetch({trusted:fflow?.baseUrl?.(),fetcher});
+  const imageFetcher=localImagesModule.createLocalImageFetch({trusted:fflow?.baseUrl?.(),fetcher});
   return async function rankHome(body){
     const scope=getScope(),config=readConfig();
     if(!scope||config.enabled!==true||config.siglipEnabled!==true)return null;
-    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeouts.SIGLIP_MS);
+    const deadlineAt=Date.now()+timeoutsModule.SIGLIP_MS;
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeoutsModule.SIGLIP_MS);
     const signal=scope.signal?AbortSignal.any([controller.signal,scope.signal]):controller.signal;
     let ticket;
     async function read(response,limit,charged=false,readSignal=signal,onBytes){
@@ -30,22 +52,25 @@ export function createHomeSiglipRankSender({getScope,budget,readConfig,readToken
       ticket=budget.open();
       const token=readToken();if(token.length<16)return null;
       const headers={Authorization:'Bearer '+token,'Content-Type':'application/json'};
-      const health=JSON.parse((await read(await fetcher(url+'/health',{headers,signal:AbortSignal.any([signal,AbortSignal.timeout(timeouts.HEALTH_MS)])}),16384)).toString());
+      const health=JSON.parse((await read(await fetcher(url+'/health',{headers,signal:AbortSignal.any([signal,AbortSignal.timeout(timeoutsModule.HEALTH_MS)])}),16384)).toString());
       const mode=/^(1|true|yes|on)$/i.test(String(process.env.VIDFORGE_SIGLIP_LEGACY_TEXT||''))?'legacy':'siglip2';
       if(health.ready!==true||health.model_id!=='google/siglip2-base-patch16-384'||health.model_revision!=='f775b65a79762255128c981547af89addcfe0f88'
         ||!health.text_modes?.includes(mode)||health.multi_query!==true)return null;
       const transfer=readTransfer(),imageLimit=transfer.siglipMaxImageMb*1024*1024,bodyLimit=Math.max(45,transfer.siglipMaxImageMb)*1024*1024;
       if(!Number.isSafeInteger(health.transferLimits?.siglipMaxImageMb)||health.transferLimits.siglipMaxImageMb<transfer.siglipMaxImageMb)return null;
-      if(Number(health.active_tasks||0)>=Math.max(1,Math.min(25,config.siglipConcurrency)))return null;
+      // Do not reject on stale cached health.active_tasks (cached up to 5s by siglip-health-fastpath):
+      // Home PC enforces siglipConcurrency atomically on POST /rank and transient 503s are retried below.
       const trusted=fflow?.baseUrl?new URL(fflow.baseUrl()):null;
       if(body.candidates.some(candidate=>typeof candidate.image_url!=='string'))return null;
       let total=0;
       const candidates=await prepareImages({candidates:body.candidates,signal,
         readLimit:()=>readConfig().siglipConcurrency,
+        isLocal:candidate=>Boolean(imageFetcher.isLocalUrl?.(candidate?.image_url)),
         fetchImage:async(candidate,imageSignal)=>{
           const target=new URL(candidate.image_url),imageHeaders={'User-Agent':'vidforge-siglip-engine/1.0'};
           if(trusted&&target.origin===trusted.origin&&target.pathname.startsWith('/v1/download/')&&fflow.authHeaders)Object.assign(imageHeaders,fflow.authHeaders());
-          const fetchSignal=AbortSignal.any([imageSignal,AbortSignal.timeout(timeouts.IMAGE_MS)]);
+          const imageTimeoutMs=typeof timeoutsModule.imageTimeoutMs==='function'?timeoutsModule.imageTimeoutMs(target):timeoutsModule.IMAGE_MS;
+          const fetchSignal=AbortSignal.any([imageSignal,AbortSignal.timeout(imageTimeoutMs)]);
           const response=await imageFetcher(candidate.image_url,{headers:imageHeaders,redirect:'error',signal:fetchSignal});
           try{
             const type=response.headers.get('content-type');if(type&&!type.toLowerCase().startsWith('image/'))throw Error('image type');
@@ -57,11 +82,30 @@ export function createHomeSiglipRankSender({getScope,budget,readConfig,readToken
         }});
       const request={query:body.query,candidates,text_mode:mode};
       for(const key of ['queries','negative_queries','negative_weight'])if(body[key]!==undefined)request[key]=body[key];
+      const payload=JSON.stringify(request);
+      const retryStats=(globalThis.__vfHomeSiglip503Retry??={retries:0,recovered:0,gaveUp:0,last503At:null,lastRecoveredAt:null});
       scope.pcSubmitted=true;
-      const response=await fetcher(url+'/rank',{method:'POST',headers,body:JSON.stringify(request),signal});
+      let response,retried=0;
+      for(;;){
+        response=await fetcher(url+'/rank',{method:'POST',headers,body:payload,signal});
+        if(response.status!==503)break;
+        signal.throwIfAborted();
+        const delay=Math.max(0,Number(retry503Delay(retried))||0);
+        let currentConfig=config;try{currentConfig=readConfig()||config;}catch{}
+        if(retried>=retry503Max||currentConfig.enabled!==true||currentConfig.siglipEnabled!==true
+          ||deadlineAt-Date.now()<=delay+RETRY_503_MIN_REMAINING_MS){
+          retryStats.gaveUp++;retryStats.last503At=new Date().toISOString();
+          break;
+        }
+        retried++;retryStats.retries++;retryStats.last503At=new Date().toISOString();
+        await response.body?.cancel?.().catch(()=>{});
+        await sleepSignal(delay,signal);
+      }
+      if(!response.ok)await response.body?.cancel?.().catch(()=>{});
       const result=JSON.parse((await read(response,2*1024*1024)).toString()),expected=new Set(body.candidates.map(c=>c.id));
       if(result.status!=='completed'||!Array.isArray(result.results)||result.results.length!==expected.size)throw Error('incomplete GPU ranking');
       for(const row of result.results)if(!expected.delete(row.id)||typeof row.score!=='number'||!Number.isFinite(row.score)||row.error)throw Error('invalid GPU ranking');
+      if(retried>0){retryStats.recovered++;retryStats.lastRecoveredAt=new Date().toISOString();}
       return result;
     }finally{scope.pcSubmitted=false;ticket?.close();clearTimeout(timer);controller.abort();}
   };

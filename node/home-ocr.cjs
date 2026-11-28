@@ -1,15 +1,81 @@
 'use strict';
 const http = require('node:http');
 const fs = require('node:fs');
+const localImages = require('./siglip-local-images.cjs');
+const timeouts = require('./home-load-timeouts.cjs');
 const CONTRACT = 'vf-home-ocr-native-v1-20261029';
+const IMAGE_TIMEOUT_MS = 30000;
+const RETRY_429_MAX = 3;
+const RETRY_429_BASE_MS = 300;
 const CALLBACKS = [
-  '()=>k.runSeparate("siglip ocr",_fs(),()=>Rt({images:Ne.map(ht=>({id:`shot_${ht.shot_id}`,image_url:DWe(ht.thumbnail_url)})),recognize:!0,maxSide:480,signal:I,jobId:i,purpose:"shot thumbnails"}))',
-  '()=>(s.ocr||Lxe)({images:fc.map(ro=>({id:`shot_${ro.shot_id}`,image_url:DWe(ro.thumbnail_url)})),recognize:!0,maxSide:480,jobId:i,purpose:"library thumbnails"})',
-  '()=>k({images:de.map(Me=>({id:Me.id,data_base64:pD(Me.localCandidatePath)})),recognize:!0,maxSide:1600,jobId:s??null,purpose:"picture candidates"})',
-  '()=>d({images:u.map((h,m)=>({id:`frame_${m}`,data_base64:h.dataUrl})),recognize:!0,maxSide:1600,jobId:o.jobId??null,purpose:"final clip"})',
+  "()=>k.runSeparate(\"siglip ocr\",T3a(),()=>ft({images:Fe.map(kt=>({id:`shot_${kt.shot_id}`,image_url:gKe(kt.thumbnail_url)})),recognize:!0,maxSide:480,signal:I,jobId:i,purpose:\"shot thumbnails\"}))",
+  "()=>(a.ocr||f1e)({images:xn.map(Eo=>({id:`shot_${Eo.shot_id}`,image_url:gKe(Eo.thumbnail_url)})),recognize:!0,maxSide:480,jobId:i,purpose:\"library thumbnails\"})",
+  "()=>k({images:he.map(Ne=>({id:Ne.id,data_base64:DF(Ne.localCandidatePath)})),recognize:!0,maxSide:1600,jobId:a??null,purpose:\"picture candidates\"})",
+  "()=>d({images:u.map((m,g)=>({id:`frame_${g}`,data_base64:m.dataUrl})),recognize:!0,maxSide:1600,jobId:o.jobId??null,purpose:\"final clip\"})",
 ];
 const isOcrCallback = fn => CALLBACKS.includes(String(fn));
 const fallback = reason => Object.assign(Error('Home OCR requires native recovery: '+reason), {code:'VF_HOME_SIGLIP_FALLBACK'});
+
+function formatReason(error) {
+  const raw = error?.code === 'VF_HOME_SIGLIP_FALLBACK'
+    ? String(error?.message || 'OCR unavailable')
+    : [error?.name && error.name !== 'Error' ? String(error.name) : '',
+       error?.code && typeof error.code === 'string' ? error.code : '',
+       error?.message ? String(error.message) : '']
+      .filter(Boolean).join(': ') || String(error?.name || 'OCR unavailable');
+  return raw.replace(/Bearer\s+\S+/gi, 'Bearer [redacted]').slice(0, 180);
+}
+
+function sleepAbortable(ms, signal) {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => { clearTimeout(timer); reject(signal.reason); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function createSlotGate(getLimit) {
+  let inFlight = 0;
+  const waiters = [];
+  const limit = () => {
+    const n = Number(typeof getLimit === 'function' ? getLimit() : getLimit);
+    return Number.isSafeInteger(n) && n >= 1 ? Math.min(16, n) : 4;
+  };
+  function pump() {
+    while (waiters.length && inFlight < limit()) {
+      const next = waiters.shift();
+      if (next.signal?.aborted) { next.cleanup(); next.reject(next.signal.reason); continue; }
+      next.cleanup();
+      inFlight++;
+      let released = false;
+      next.resolve(() => { if (!released) { released = true; inFlight--; pump(); } });
+    }
+  }
+  return {
+    acquire(signal) {
+      signal?.throwIfAborted();
+      if (inFlight < limit() && waiters.length === 0) {
+        inFlight++;
+        let released = false;
+        return Promise.resolve(() => { if (!released) { released = true; inFlight--; pump(); } });
+      }
+      return new Promise((resolve, reject) => {
+        const entry = { resolve, reject, signal, cleanup() { signal?.removeEventListener('abort', onAbort); } };
+        const onAbort = () => {
+          const idx = waiters.indexOf(entry);
+          if (idx >= 0) waiters.splice(idx, 1);
+          entry.cleanup();
+          reject(signal.reason);
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        waiters.push(entry);
+      });
+    },
+    stats: () => ({ inFlight, waiting: waiters.length, limit: limit() }),
+  };
+}
 
 function validateResult(value, body) {
   const ids = new Set(body.images.map(i=>i.id));
@@ -40,18 +106,32 @@ function socketRequest(path, body, signal, token, socketPath='/data/runtime/home
   });
 }
 
-function createSender({budget,fflow,readToken,fetcher=fetch,request=socketRequest}) {
+function createSender({budget,fflow,readToken,fetcher=fetch,request=socketRequest,getCapacity}) {
   const prepare=require('./image-preparer.cjs').createImagePreparer();
-  return async(body,scope,options={})=>{
+  const gate=createSlotGate(getCapacity||(()=>4));
+  let cachedTrustedHref=null,cachedLocalFetcher=null;
+  const resolveImageFetcher=trusted=>{
+    if(fetcher!==fetch||!trusted)return fetcher;
+    if(cachedTrustedHref!==trusted.href){
+      cachedTrustedHref=trusted.href;
+      cachedLocalFetcher=localImages.createLocalImageFetch({trusted:trusted.href,fetcher});
+    }
+    return cachedLocalFetcher;
+  };
+  const sender=async(body,scope,options={})=>{
     if(!Array.isArray(body?.images)||body.images.length<1||body.images.length>24)throw fallback('invalid request');
     const timeout=Math.max(1,Math.min(360000,Number(options.timeoutMs)||180000));
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(Error('Home OCR deadline')),timeout);
     const signal=scope.signal?AbortSignal.any([scope.signal,controller.signal]):controller.signal;
-    const deadline=Date.now()+timeout;let ticket,total=0;
+    const deadline=Date.now()+timeout;let ticket,releaseSlot,total=0;
     try {
+      releaseSlot=await gate.acquire(signal);
       ticket=budget.open();
       const trusted=fflow?.baseUrl?new URL(fflow.baseUrl()):null;
-      const images=await prepare({candidates:body.images,signal,readLimit:()=>2,fetchImage:async(item,imageSignal)=>{
+      const imageFetcher=resolveImageFetcher(trusted);
+      const images=await prepare({candidates:body.images,signal,readLimit:()=>2,
+        isLocal:item=>Boolean(item?.data_base64)||Boolean(imageFetcher?.isLocalUrl?.(item?.image_url)),
+        fetchImage:async(item,imageSignal)=>{
         let data=item.data_base64;
         if(data){
           if(typeof data!=='string'||data.length>28*1024*1024)throw fallback('image limit');
@@ -63,7 +143,8 @@ function createSender({budget,fflow,readToken,fetcher=fetch,request=socketReques
           if(!['http:','https:'].includes(target.protocol))throw fallback('image URL');
           const headers={'User-Agent':'vidforge-siglip-engine/1.0'};
           if(trusted&&target.origin===trusted.origin&&target.pathname.startsWith('/v1/download/'))Object.assign(headers,fflow.authHeaders?.());
-          const response=await fetcher(target,{headers,redirect:'error',signal:AbortSignal.any([imageSignal,AbortSignal.timeout(15000)])});
+          const perImageMs=typeof timeouts.imageTimeoutMs==='function'?Math.min(IMAGE_TIMEOUT_MS,timeouts.imageTimeoutMs(target)):IMAGE_TIMEOUT_MS;
+          const response=await imageFetcher(target,{headers,redirect:'error',signal:AbortSignal.any([imageSignal,AbortSignal.timeout(perImageMs)])});
           const chunks=[];let size=0;
           try {
             if(!response.ok)throw Error('image HTTP '+response.status);
@@ -79,9 +160,23 @@ function createSender({budget,fflow,readToken,fetcher=fetch,request=socketReques
         return {id:item.id,data_base64:data};
       }});
       signal.throwIfAborted();
-      return validateResult(await request('/ocr',{images,recognize:body.recognize??true,max_side:body.max_side??960},signal,readToken(),undefined,Math.max(1,deadline-Date.now())),body);
-    }finally{clearTimeout(timer);controller.abort();ticket?.close();}
+      let result;
+      for(let attempt=0;;attempt++){
+        const remaining=deadline-Date.now();
+        if(remaining<1)throw Error('Home OCR deadline');
+        try{
+          result=await request('/ocr',{images,recognize:body.recognize??true,max_side:body.max_side??960},signal,readToken(),undefined,remaining);
+          break;
+        }catch(err){
+          if(err?.message!=='OCR HTTP 429'||attempt>=RETRY_429_MAX||remaining<1500)throw err;
+          await sleepAbortable(RETRY_429_BASE_MS*(attempt+1)+Math.floor(Math.random()*150),signal);
+        }
+      }
+      return validateResult(result,body);
+    }finally{clearTimeout(timer);controller.abort();ticket?.close();releaseSlot?.();}
   };
+  sender.gate=gate;
+  return sender;
 }
 
 function install({queue,client,getScope,isRecovery,isAborted,getState,enabled,send,probe,schedule=(fn,ms)=>setInterval(fn,ms),now=Date.now}) {
@@ -102,9 +197,13 @@ function install({queue,client,getScope,isRecovery,isAborted,getState,enabled,se
     }
     if(ready)queue.drain();
   },disable(){paused=true;handle.tick();clearInterval(handle.timer);clearInterval(handle.healthTimer);},
-  snapshot(){return {...stats,ready:isEnabled()&&healthyAt>0&&now()-healthyAt<10000,capacity:2,health,checkedAt:healthyAt,
-    queued:getState().waiters.filter(w=>w.__vfOcrCandidate).length};}};
-  require('./home-ocr-readiness.cjs').install({handle,queue,getState,enabled:isEnabled,probe,contract:CONTRACT,now});
+  snapshot(){
+    const cap=Number.isSafeInteger(health?.capacity)&&health.capacity>=1?health.capacity:2;
+    return {...stats,ready:isEnabled()&&healthyAt>0&&now()-healthyAt<10000,capacity:cap,health,checkedAt:healthyAt,
+      queued:getState().waiters.filter(w=>w.__vfOcrCandidate).length};
+  }};
+  const trackedProbe=async()=>{const h=await probe();if(h?.ready===true&&h.contract===CONTRACT)health=h;return h;};
+  require('./home-ocr-readiness.cjs').install({handle,queue,getState,enabled:isEnabled,probe:trackedProbe,contract:CONTRACT,now});
   queue.runCallback=async function(scope,callback){
     if(!isOcrCallback(callback)){if(scope?.candidate)stats.unknownNative++;return originalCallback.call(this,scope,callback);}
     scope=queue.getScope(scope);if(!scope)throw Error('Expired Home OCR scope');
@@ -131,7 +230,7 @@ function install({queue,client,getScope,isRecovery,isAborted,getState,enabled,se
       console.info('[home-ocr] completed (Home PC)',JSON.stringify(stats.lastCompleted));
       return value;
     }catch(error){
-      scope.signal?.throwIfAborted();stats.fallback++;stats.lastReason=error?.code==='VF_HOME_SIGLIP_FALLBACK'?error.message.slice(0,180):String(error?.name||'OCR unavailable');
+      scope.signal?.throwIfAborted();stats.fallback++;stats.lastReason=formatReason(error);
       throw error?.code==='VF_HOME_SIGLIP_FALLBACK'?error:fallback(stats.lastReason);
     }
   };
@@ -145,9 +244,10 @@ function start({scheduler,client,fflow,queue=globalThis.__vfHomeSiglipQueue}) {
   if(globalThis.__vfHomeOcr)return globalThis.__vfHomeOcr;
   const readToken=()=>fs.readFileSync(process.env.VF_PC_BOOST_TOKEN_FILE||'/data/runtime/pc-boost-token','utf8').trim();
   const enabled=()=>{try{const c=JSON.parse(fs.readFileSync(process.env.VF_PC_BOOST_CONFIG||'/data/runtime/pc-boost.json','utf8'));return c.enabled===true&&c.siglipEnabled===true;}catch{return false;}};
+  const getCapacity=()=>{const c=globalThis.__vfHomeOcr?.snapshot?.()?.health?.capacity;return Number.isSafeInteger(c)&&c>=1?c:4;};
   const handle=install({queue,client,enabled,getScope:globalThis.__vfHomeSiglipScope,isRecovery:globalThis.__vfHomeSiglipRecovery,
     isAborted:id=>scheduler.isJobAborted(id),getState:()=>globalThis.__vfSchedulerLane('siglip'),
-    send:createSender({budget:globalThis.__vfHomeSiglipBuffers,fflow,readToken}),
+    send:createSender({budget:globalThis.__vfHomeSiglipBuffers,fflow,readToken,getCapacity}),
     probe:()=>socketRequest('/health',undefined,AbortSignal.timeout(120000),readToken())});
   globalThis.__vfHomeOcr=handle;
   const app=globalThis.__vfCustomApp,stack=app?._router?.stack||app?.router?.stack;
@@ -164,4 +264,4 @@ function start({scheduler,client,fflow,queue=globalThis.__vfHomeSiglipQueue}) {
   }
   return handle;
 }
-module.exports={CONTRACT,CALLBACKS,isOcrCallback,validateResult,socketRequest,createSender,install,start};
+module.exports={CONTRACT,CALLBACKS,IMAGE_TIMEOUT_MS,isOcrCallback,formatReason,createSlotGate,validateResult,socketRequest,createSender,install,start};

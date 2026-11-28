@@ -37,6 +37,7 @@ import authRetry from './auth-retry.cjs';
 import podRescue from './pod-rescue.cjs';
 import oversizeChunk from './oversize-chunk.cjs';
 import podOverflow from './pod-overflow.cjs';
+import thumbnailGuard from './thumbnail-guard.cjs';
 
 // 2026-11-18: short videos starved behind long ones hit the stock chunkRender step deadline (max(2 h, 15 min per
 // chunk), computed once at step start) and failed ("21 chunk(s) did not settle within 405 min ... queued behind
@@ -103,6 +104,14 @@ export function brollFinalReuse(input) { return brollReuse.brollFinalReuse(input
 export function stableSegmentInput(segment) { return brollReuse.stableSegmentInput(segment); }
 // Main-thread relief: native ffmpeg/ffprobe execs are spawned by a small helper (spawn-proxy.cjs).
 if (process.env.VF_SPAWN_PROXY !== '0') { try { spawnProxy.install(); } catch (error) { console.error('[vf-custom] spawn proxy unavailable', error); } }
+// 2026-11-26: reuse warm headless Chromium contexts for ASo SFX & contract-gate probes.
+if (process.env.VF_WARM_PROBE_CHROME !== '0') { try { process.getBuiltinModule('module').createRequire(import.meta.url)('./warm-probe-chrome.cjs').install(); } catch (error) { console.error('[vf-custom] warm-probe-chrome unavailable', error); } }
+// 2026-11-27: offload chunk-fx & all chunk-layers to Home NVENC GPU (live knob /data/runtime/vf-home-gpu-cuts.json).
+try { process.getBuiltinModule('module').createRequire(import.meta.url)('./home-gpu-cuts.cjs').install(); } catch (error) { console.error('[vf-custom] home-gpu-cuts unavailable', error); }
+// 2026-11-28: optimize VPS-local FFmpeg spawns underneath home-gpu-cuts (live knob /data/runtime/vf-ffmpeg-boost.json).
+if (process.env.VF_FFMPEG_BOOST !== '0') { try { process.getBuiltinModule('module').createRequire(import.meta.url)('./vf-ffmpeg-boost.cjs').install(); } catch (error) { console.error('[vf-custom] vf-ffmpeg-boost unavailable', error); } }
+// 2026-11-28: WAL-safe SQLite pragmas + checkpoint heartbeat throttle + short app_settings read cache.
+if (process.env.VF_SQLITE_TURBO !== '0') { try { const req = process.getBuiltinModule('module').createRequire(import.meta.url); let Db; try { Db = req('better-sqlite3'); } catch { Db = req('/app/node_modules/better-sqlite3'); } req('./vf-sqlite-turbo.cjs').install({ Database: Db }); } catch (error) { console.error('[vf-custom] vf-sqlite-turbo unavailable', error); } }
 export function spawnProxyStats() { return globalThis.__vfSpawnProxy?.stats ?? null; }
 // Shared /proc snapshot for the native render memory sampler (proc-scan-cache-install.py).
 export const procScanTable = procScan.procScanTable;
@@ -209,11 +218,20 @@ export function wrapPodOverflow(original, native = {}) {
   const wrapped = function vfPodOverflowDxe(e, t, r, o) {
     let local = false;
     try { local = ov.shouldRunLocal({ jobId: e, operation: t, workload: o?.workload }); } catch { local = false; }
-    return local ? ov.runLocal(r) : original(e, t, r, o);
+    return local ? ov.runLocal(r) : ov.runPod({ operation: t, workload: o?.workload }, r, fn => original(e, t, fn, o));
   };
   wrapped.__vfPodOverflow = true;
-  globalThis.__vfPodOverflow = { stats: ov.stats, orig: original, version: 1 };
+  globalThis.__vfPodOverflow = { stats: ov.stats, orig: original, version: 2 };
   return wrapped;
+}
+// Thumbnail guard (thumbnail-guard-install.py, 2026-11-23): one vision check per finished thumbnail variant for cut-off
+// headline text, wrong headline text and clear AI rendering errors; fixes only those (crop shift first, then free
+// CLI-proxy edits) and keeps a candidate only when a second check finds fewer defects. Knob /data/runtime/vf-thumbnail-guard.json.
+export function createThumbnailGuardHooks(native = {}) {
+  const stats = globalThis.__vfThumbGuard?.stats || thumbnailGuard.newStats();
+  const guard = thumbnailGuard.createThumbnailGuard({ ...native, stats });
+  globalThis.__vfThumbGuard = { stats, run: guard.run, version: 1 };
+  return guard;
 }
 // Render-authorization retry (auth-retry-install.py, 2026-11-20): a segment waits and is dispatched again when the
 // app's render authorization is temporarily unavailable, instead of staying "rendering" with nothing queued until
@@ -427,7 +445,10 @@ export function installSiglip(getClient, getFflow) {
 //  - the ffmpeg probe is cached while it says yes
 //  - one ffmpeg run extracts all frames of a sheet (bit-identical to single runs; single runs as fallback)
 //  - at most SHEET_LIMIT sheet/frame-set extractions run at once
-const SHEET_LIMIT = 6;
+// 25.11.2026 6 -> 16 (owner: "Wieso wartet da was 30min"): with ffmpeg CPU-starved (frame run 2.5 s median) the 6 slots
+// were saturated, 380 sheets queued FIFO and every b-roll verdict waited 15-30 min after its trims (3 sheets in a row).
+// Spawns now go through spawn-proxy.cjs, so the fork cost this cap guarded against no longer hits the API thread.
+const SHEET_LIMIT = 16;
 export const sheetStats = { batched: 0, fallback: 0, waits: 0 };
 export function installSheetBatch(options) {
   if (!modEnabled('sheetBatch')) return;
@@ -595,8 +616,9 @@ function validateCustom(patch) {
   for (const k of ['surplusRetryMinSec', 'surplusRetryMaxSec']) {
     if (patch && Object.hasOwn(patch, k)) {
       const v = patch[k];
-      if (!Number.isInteger(v) || v < 0 || v > 120) throw Object.assign(new Error(`${k} must be a whole number of seconds from 0 to 120.`), { status: 400 });
-      next[k] = v;
+      // 25.11. owner: "Verkürze die random pause ... auf 0.5-1 sekunde" -> tenths of a second allowed (was whole seconds)
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 120) throw Object.assign(new Error(`${k} must be a number of seconds from 0 to 120 (0.1 steps).`), { status: 400 });
+      next[k] = Math.round(v * 10) / 10;
     }
   }
   if (patch && Object.hasOwn(patch, 'autoRetryFailed')) {
@@ -731,7 +753,36 @@ export const surplusFirstStats = { moved: 0, kept: 0, inserted: 0 };
 // DeepSeek legs get one more round on the configured Surplus key before the Luna fallback
 // (surplus-model-keys.cjs); applied to every chain that passes this hook, scorer routes included.
 export function surplusFirst(chain, route, video, pipeline) {
-  return surplusModelKeys.withConfiguredKeyRound(surplusFirstChain(chain, route, video, pipeline));
+  // 25.11. v7: the pipeline decides whether a DeepSeek-first chain gets the 1017 vision leg (only 'vision')
+  return surplusModelKeys.withConfiguredKeyRound(surplusFirstChain(chain, route, video, pipeline), { pipeline: pipeline || null });
+}
+// 24.11. (owner: "schau was wir dort eingebaut haben und bau das wieder ein"): routes with a fast-mode effort cap take
+// the stock pin branch and never reached surplusFirst, so their chains (titleMatcher, overlayPlanner, imageQueryAgent,
+// ... ~98 % of the Luna text calls) got neither DeepSeek 1017 nor the key 3/4/5 legs. The capped chain stays as the
+// stock built it; only the extra key legs go in front (same as every other chain).
+export function surplusKeyRound(chain) {
+  if (!modEnabled('surplusRouting')) return chain;
+  try { return surplusModelKeys.withConfiguredKeyRound(chain); } catch { return chain; }
+}
+// 25.11. (owner: "Die ki rechenstufe kannst aber ruhig erhöhen dadurch steigt auch qualität"): the fast preset caps the
+// LLM effort per route (llm.effortCaps, mostly low/medium). Knob /data/runtime/vf-effort-cap-raise.json
+// {"enabled":true,"steps":1} lifts each cap by `steps` (low -> medium -> high; high stays, caps only know these three).
+// Missing/invalid file or enabled false = stock caps. Read at most every 5 s.
+const EFFORT_CAP_FILE = '/data/runtime/vf-effort-cap-raise.json';
+const EFFORT_LEVELS = ['low', 'medium', 'high'];
+let effortCapKnob = { at: -Infinity, enabled: false, steps: 0 };
+export function raiseEffortCap(cap) {
+  try {
+    const now = Date.now();
+    if (now - effortCapKnob.at >= 5000) {
+      let k = { enabled: false, steps: 0 };
+      try { const raw = JSON.parse(fs.readFileSync(EFFORT_CAP_FILE, 'utf8')); k = { enabled: raw?.enabled === true, steps: Number.isInteger(raw?.steps) ? Math.max(0, Math.min(2, raw.steps)) : 1 }; } catch {}
+      effortCapKnob = { at: now, ...k };
+    }
+    const i = EFFORT_LEVELS.indexOf(cap);
+    if (!effortCapKnob.enabled || i < 0) return cap;
+    return EFFORT_LEVELS[Math.min(EFFORT_LEVELS.length - 1, i + effortCapKnob.steps)];
+  } catch { return cap; }
 }
 function surplusFirstChain(chain, route, video, pipeline) {
   if (!modEnabled('surplusRouting')) return chain;
