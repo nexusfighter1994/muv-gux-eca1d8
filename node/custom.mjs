@@ -112,6 +112,8 @@ try { process.getBuiltinModule('module').createRequire(import.meta.url)('./home-
 if (process.env.VF_FFMPEG_BOOST !== '0') { try { process.getBuiltinModule('module').createRequire(import.meta.url)('./vf-ffmpeg-boost.cjs').install(); } catch (error) { console.error('[vf-custom] vf-ffmpeg-boost unavailable', error); } }
 // 2026-11-28: WAL-safe SQLite pragmas + checkpoint heartbeat throttle + short app_settings read cache.
 if (process.env.VF_SQLITE_TURBO !== '0') { try { const req = process.getBuiltinModule('module').createRequire(import.meta.url); let Db; try { Db = req('better-sqlite3'); } catch { Db = req('/app/node_modules/better-sqlite3'); } req('./vf-sqlite-turbo.cjs').install({ Database: Db }); } catch (error) { console.error('[vf-custom] vf-sqlite-turbo unavailable', error); } }
+// 2026-11-28: coalesce tiny LLM SSE micro-chunks (e.g. 1-byte "\n" frames -> >5k chunks/s) to eliminate $O() setTimeout/Promise.race GC storms.
+if (process.env.VF_SSE_COALESCE !== '0') { try { process.getBuiltinModule('module').createRequire(import.meta.url)('./vf-sse-coalesce.cjs').install(); } catch (error) { console.error('[vf-custom] vf-sse-coalesce unavailable', error); } }
 export function spawnProxyStats() { return globalThis.__vfSpawnProxy?.stats ?? null; }
 // Shared /proc snapshot for the native render memory sampler (proc-scan-cache-install.py).
 export const procScanTable = procScan.procScanTable;
