@@ -20,10 +20,23 @@ const crypto = require('node:crypto');
 
 const DEFAULT_HTTP_TTL_MS = 12000;
 const DEFAULT_HTTP_MAX = 32;
-const DEFAULT_SQL_TTL_MS = 60000;
-const DEFAULT_SQL_MAX = 1024;
+const DEFAULT_SQL_TTL_MS = 600000;
+const DEFAULT_SQL_MAX = 2048;
 const MAX_CACHED_ROW_BYTES = 2 * 1024 * 1024;
 const MAX_SQL_MATCH_CACHE = 512;
+
+// Deterministic +-20% per-key jitter (0.80..1.20x) so hundreds of jobs loaded together
+// in one /api/queue scan never expire simultaneously in a synchronized thundering herd.
+function jitteredSqlTtl(baseMs, key, enableJitter) {
+  if (!enableJitter || baseMs < 1000) return baseMs;
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const frac = ((h >>> 0) % 401) / 1000; // 0.000 .. 0.400
+  return Math.round(baseMs * (0.8 + frac));
+}
 
 const TABLE_SPECS = [
   { name: 'workflows', idCol: 'id', pattern: /\bworkflows\b/i },
@@ -166,6 +179,7 @@ function install({
   httpMaxEntries = DEFAULT_HTTP_MAX,
   sqlTtlMs = DEFAULT_SQL_TTL_MS,
   sqlMaxPerTable = DEFAULT_SQL_MAX,
+  sqlJitter = true,
   now = Date.now,
   publishGlobal = true,
 } = {}) {
@@ -175,10 +189,12 @@ function install({
 
   let active = true;
   const stats = {
-    version: 'vf-queue-turbo-v2',
+    version: 'vf-queue-turbo-v3.2',
     installedAt: new Date().toISOString(),
     httpTtlMs,
     sqlTtlMs,
+    sqlMaxPerTable,
+    sqlJitter: !!sqlJitter,
     deadGetDropped: 0,
     httpCacheHits: 0,
     httpCacheMisses: 0,
@@ -442,7 +458,11 @@ function install({
               const oldest = st.entries.keys().next().value;
               if (oldest !== undefined) deleteCacheKey(st, oldest);
             }
-            st.entries.set(cacheKey, { value: cloneRow(row), expiresAt: t + sqlTtlMs, id });
+            st.entries.set(cacheKey, {
+              value: cloneRow(row),
+              expiresAt: t + jitteredSqlTtl(sqlTtlMs, cacheKey, sqlJitter),
+              id,
+            });
             let set = st.byId.get(id);
             if (!set) {
               set = new Set();

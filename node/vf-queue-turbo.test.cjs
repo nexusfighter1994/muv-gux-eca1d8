@@ -310,4 +310,42 @@ test('path-matching', () => {
   assert.equal(isQueueMutationPath('/api/v1/jobs/123'), true);
 });
 
+test('sqlite-default-10m-ttl-and-jittered-expiry-no-herd', () => {
+  let dbGets = 0;
+  class FakeStmt {
+    constructor(db, sql) { this.database = db; this.source = sql; this.readonly = true; }
+    get(id) { dbGets++; return { job_id: id, state: 'active' }; }
+    run() { return { changes: 0 }; }
+  }
+  class FakeDb {
+    prepare(sql) { return new FakeStmt(this, sql); }
+    close() {}
+  }
+  let clock = 100000;
+  const h = install({ app: null, Database: FakeDb, now: () => clock, publishGlobal: false });
+  assert.equal(h.stats.sqlTtlMs, 600000);
+  assert.equal(h.stats.sqlMaxPerTable, 2048);
+  assert.equal(h.stats.sqlJitter, true);
+
+  const db = new FakeDb();
+  const s = db.prepare('SELECT * FROM job_render_permits WHERE job_id = ?');
+  const ids = Array.from({ length: 40 }, (_, i) => `job-${i}-abcdef`);
+  for (const id of ids) s.get(id);
+  assert.equal(dbGets, 40);
+
+  // At +470s (<0.8*600s=480s), ALL 40 must still hit!
+  clock += 470000;
+  for (const id of ids) s.get(id);
+  assert.equal(dbGets, 40);
+
+  // At +600s (exactly 1.0*600s), jitter spreads expiry across [480s..720s]: some expired, some still cached!
+  clock += 130000;
+  const beforeMid = dbGets;
+  for (const id of ids) s.get(id);
+  const midMisses = dbGets - beforeMid;
+  assert.ok(midMisses > 5 && midMisses < 35, `expected jittered partial misses at 1.0x TTL, got ${midMisses}/40`);
+
+  h.uninstall();
+});
+
 console.log(`ALL ${passed} TESTS PASSED`);
