@@ -7,7 +7,18 @@ const path = require('node:path');
 const childProcess = require('node:child_process');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { pathToFileURL } = require('node:url');
-const { createSpawnProxy, install, uninstall, nativeShape, parseShape, VERSION } = require('../node/spawn-proxy.cjs');
+const util = require('node:util');
+const {
+  createSpawnProxy,
+  install,
+  uninstall,
+  installExecFile,
+  uninstallExecFile,
+  nativeShape,
+  parseShape,
+  parseExecFileShape,
+  VERSION,
+} = require('../node/spawn-proxy.cjs');
 
 // Native exec (stock qAt / z1t shape) with the spawn function injected.
 class Bfe extends Error { constructor(e, r, { stderr } = {}) { super(`${e} timed out after ${r}ms`); this.code = 'FFMPEG_TIMEOUT'; this.stderr = stderr; } }
@@ -38,7 +49,7 @@ function setup(extra = {}) {
 
 test('v3 parseShape allows ffmpeg/ffprobe, python/python3 (incl. detached), hyperframes, remotion, home-*-cli and rejects unsupported options', () => {
   const stdio = ['ignore', 'pipe', 'pipe'];
-  assert.equal(VERSION, 'spawn-proxy-v3');
+  assert.equal(VERSION, 'spawn-proxy-v4');
 
   // ffmpeg / ffprobe
   assert.equal(parseShape('/usr/bin/ffmpeg', ['-version'], { stdio })?.engine, 'ffmpeg');
@@ -304,4 +315,72 @@ test('vf-ffmpeg-boost wraps proxy.spawn underneath outer wrapper without breakin
     boostApi.uninstall();
     proxy.close();
   }
+});
+
+test('v4 execFile proxies ffprobe/ffmpeg (callback, promisify, getBuiltinModule, timeout, abort, maxBuffer) and falls back cleanly', async () => {
+  assert.ok(parseExecFileShape('ffprobe', ['-v', 'error'], { timeout: 10000, maxBuffer: 262144 }));
+  assert.ok(parseExecFileShape('ffprobe', ['-version'], { timeout: 30000, windowsHide: true, signal: new AbortController().signal }));
+  assert.equal(parseExecFileShape('ffprobe', ['-version'], { shell: true }), null);
+  assert.equal(parseExecFileShape('node', ['-v'], {}), null);
+
+  const proxy = install({ unref: false });
+  try {
+    // 1. Callback shape (exact gpu-render-events.mjs pattern via getBuiltinModule!)
+    const builtinCp = process.getBuiltinModule('child_process');
+    const cbRes = await new Promise((resolve, reject) => {
+      builtinCp.execFile('ffprobe', ['-version'], { timeout: 10000, maxBuffer: 262144 }, (err, stdout, stderr) => {
+        if (err) return reject(err);
+        resolve({ stdout, stderr });
+      });
+    });
+    assert.match(cbRes.stdout, /ffprobe version/i);
+    assert.equal(proxy.stats.execFileProxied, 1);
+    assert.equal(proxy.stats.proxied, 1);
+
+    // 2. util.promisify(childProcess.execFile) shape (exact motion-offload/worker.mjs pattern!)
+    const execFileAsync = util.promisify(childProcess.execFile);
+    const prRes = await execFileAsync('ffmpeg', ['-hide_banner', '-version'], { timeout: 10000, windowsHide: true });
+    assert.match(prRes.stdout, /ffmpeg version/i);
+    assert.equal(proxy.stats.execFileProxied, 2);
+
+    // 3. Non-zero exit code matches native execFile contract
+    const missing = path.join(os.tmpdir(), 'vf-execfile-no-such-file.mp4');
+    await assert.rejects(
+      () => execFileAsync('ffprobe', ['-v', 'error', missing], { timeout: 10000 }),
+      err => err && err.code !== 0 && typeof err.stderr === 'string'
+    );
+    assert.equal(proxy.stats.execFileProxied, 3);
+
+    // 4. maxBuffer exceeded returns ERR_CHILD_PROCESS_STDIO_MAXBUFFER
+    await assert.rejects(
+      () => execFileAsync('ffmpeg', ['-hide_banner', '-version'], { maxBuffer: 16 }),
+      err => err && err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+    );
+
+    // 5. AbortSignal aborts cleanly
+    const ac = new AbortController();
+    const abortP = execFileAsync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'nullsrc=s=16x16:r=5', '-f', 'null', '-'], { signal: ac.signal });
+    setTimeout(() => ac.abort(), 250);
+    await assert.rejects(() => abortP, err => err && err.code === 'ABORT_ERR');
+
+    // 6. Timeout kills cleanly
+    await assert.rejects(
+      () => execFileAsync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'nullsrc=s=16x16:r=5', '-f', 'null', '-'], { timeout: 300 }),
+      err => err && err.killed === true
+    );
+
+    // 7. Unsupported bin falls back natively without error
+    const nativeRes = await execFileAsync(process.execPath, ['-e', 'console.log("native-ok")'], { timeout: 5000 });
+    assert.equal(nativeRes.stdout.trim(), 'native-ok');
+    assert.equal(proxy.stats.execFileNative, 1);
+
+    // 8. uninstallExecFile restores execFile without killing proxy, installExecFile re-attaches cleanly
+    assert.equal(uninstallExecFile(), true);
+    assert.equal(childProcess.execFile.__vfExecFileProxy, undefined);
+    assert.equal(installExecFile(proxy), true);
+    assert.equal(childProcess.execFile.__vfExecFileProxy, proxy);
+  } finally {
+    uninstall();
+  }
+  assert.equal(childProcess.execFile.__vfExecFileProxy, undefined);
 });

@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
-const { install, isDeadGetRequest, isQueueGetPath } = require('./vf-queue-turbo.cjs');
+const { install, isDeadGetRequest, isQueueGetPath, isQueueMutationPath } = require('./vf-queue-turbo.cjs');
 
 let passed = 0;
 function test(name, fn) {
@@ -72,7 +72,6 @@ test('drops-dead-close-wait-get-requests', () => {
   app.use((req, res) => { routeCalls++; res.json({ ok: true }); });
   const h = install({ app, publishGlobal: false });
 
-  // Dead writeOnly (CLOSE-WAIT) socket
   const deadReq = { method: 'GET', originalUrl: '/api/queue', headers: { cookie: 's=1' }, socket: { readyState: 'writeOnly' } };
   const deadRes = createMockRes();
   app.dispatch(deadReq, deadRes);
@@ -80,19 +79,17 @@ test('drops-dead-close-wait-get-requests', () => {
   assert.equal(deadRes.writableEnded, true);
   assert.equal(h.stats.deadGetDropped, 1);
 
-  // Live open socket runs normally
   const liveReq = { method: 'GET', originalUrl: '/api/queue', headers: { cookie: 's=1' }, socket: { readyState: 'open' } };
   const liveRes = createMockRes();
   app.dispatch(liveReq, liveRes);
   assert.equal(routeCalls, 1);
   assert.equal(liveRes.body, '{"ok":true}');
 
-  // POST on writeOnly is NOT dropped (only GET)
   assert.equal(isDeadGetRequest({ method: 'POST', socket: { readyState: 'writeOnly' } }, {}), false);
   h.uninstall();
 });
 
-test('per-credential-cache-isolation-and-invalidation', () => {
+test('per-credential-cache-isolation-v1-and-invalidation', () => {
   let clock = 10000;
   let routeCalls = 0;
   const app = createMockApp();
@@ -100,10 +97,11 @@ test('per-credential-cache-isolation-and-invalidation', () => {
     if (req.method === 'POST') return res.json({ mutated: true });
     if (req.headers.authorization === 'Bearer bad') return res.status(401).json({ error: 'unauth' });
     routeCalls++;
-    return res.json({ call: routeCalls, user: req.headers.cookie || req.headers.authorization || 'anon' });
+    return res.json({ call: routeCalls, user: req.headers.cookie || req.headers.authorization || 'anon', url: req.originalUrl });
   });
 
-  const h = install({ app, httpTtlMs: 3000, now: () => clock, publishGlobal: false });
+  const h = install({ app, httpTtlMs: 12000, now: () => clock, publishGlobal: false });
+  assert.equal(h.stats.middlewareIndex, 2);
 
   // User A first request -> miss & store
   const r1 = createMockRes();
@@ -111,25 +109,31 @@ test('per-credential-cache-isolation-and-invalidation', () => {
   assert.equal(routeCalls, 1);
   assert.equal(JSON.parse(r1.body).user, 'sid=userA');
 
-  // User A second request within 3s -> cache hit!
-  clock += 1000;
+  // User A second request within 12s -> cache hit!
+  clock += 5000;
   const r2 = createMockRes();
   app.dispatch({ method: 'GET', originalUrl: '/api/queue?summary=1', headers: { cookie: 'sid=userA' }, socket: { readyState: 'open' } }, r2);
   assert.equal(routeCalls, 1);
   assert.equal(r2.headers['x-vf-queue-cache'], 'hit');
-  assert.equal(JSON.parse(r2.body).user, 'sid=userA');
+
+  // /api/v1/queue also caches per Bearer token
+  const v1a = createMockRes(), v1b = createMockRes();
+  app.dispatch({ method: 'GET', originalUrl: '/api/v1/queue?limit=12', headers: { authorization: 'Bearer tok1' }, socket: { readyState: 'open' } }, v1a);
+  app.dispatch({ method: 'GET', originalUrl: '/api/v1/queue?limit=12', headers: { authorization: 'Bearer tok1' }, socket: { readyState: 'open' } }, v1b);
+  assert.equal(routeCalls, 2);
+  assert.equal(v1b.headers['x-vf-queue-cache'], 'hit');
 
   // User B MUST NOT see User A's cached response!
   const rB = createMockRes();
   app.dispatch({ method: 'GET', originalUrl: '/api/queue?summary=1', headers: { cookie: 'sid=userB' }, socket: { readyState: 'open' } }, rB);
-  assert.equal(routeCalls, 2);
+  assert.equal(routeCalls, 3);
   assert.equal(JSON.parse(rB.body).user, 'sid=userB');
 
   // Unauthenticated request NEVER cached
   const rAnon1 = createMockRes(), rAnon2 = createMockRes();
   app.dispatch({ method: 'GET', originalUrl: '/api/queue?summary=1', headers: {}, socket: { readyState: 'open' } }, rAnon1);
   app.dispatch({ method: 'GET', originalUrl: '/api/queue?summary=1', headers: {}, socket: { readyState: 'open' } }, rAnon2);
-  assert.equal(routeCalls, 4);
+  assert.equal(routeCalls, 5);
 
   // 401 response NEVER cached
   const r401a = createMockRes(), r401b = createMockRes();
@@ -138,29 +142,33 @@ test('per-credential-cache-isolation-and-invalidation', () => {
   assert.equal(r401b.statusCode, 401);
   assert.equal(r401b.headers['x-vf-queue-cache'], undefined);
 
-  // POST /api/queue/pause immediately invalidates cache!
+  // POST /api/v1/queue/pause immediately invalidates cache!
   const rPost = createMockRes();
-  app.dispatch({ method: 'POST', originalUrl: '/api/queue/pause', headers: { cookie: 'sid=userA' }, socket: { readyState: 'open' } }, rPost);
+  app.dispatch({ method: 'POST', originalUrl: '/api/v1/queue/pause', headers: { authorization: 'Bearer tok1' }, socket: { readyState: 'open' } }, rPost);
   const r3 = createMockRes();
   app.dispatch({ method: 'GET', originalUrl: '/api/queue?summary=1', headers: { cookie: 'sid=userA' }, socket: { readyState: 'open' } }, r3);
-  assert.equal(routeCalls, 5);
-
-  // TTL expiry works
-  clock += 3500;
-  const r4 = createMockRes();
-  app.dispatch({ method: 'GET', originalUrl: '/api/queue?summary=1', headers: { cookie: 'sid=userA' }, socket: { readyState: 'open' } }, r4);
   assert.equal(routeCalls, 6);
 
-  // Uninstall cleanly removes middleware (leaves query + expressInit + route = 3)
+  // TTL expiry works
+  clock += 13000;
+  const r4 = createMockRes();
+  app.dispatch({ method: 'GET', originalUrl: '/api/queue?summary=1', headers: { cookie: 'sid=userA' }, socket: { readyState: 'open' } }, r4);
+  assert.equal(routeCalls, 7);
+
   assert.equal(h.uninstall(), true);
   assert.equal(app._router.stack.length, 3);
   assert.equal(h.uninstall(), false);
 });
 
-test('sqlite-3-table-cache-and-write-invalidation', () => {
-  // Fake better-sqlite3 Database constructor
+test('sqlite-4-table-cache-per-job-invalidation-and-bulk-clear', () => {
   let dbGets = 0;
-  const rows = new Map([['wf-1', { id: 'wf-1', name: 'Doc' }]]);
+  const wfRows = new Map([['wf-1', { id: 'wf-1', name: 'Doc' }]]);
+  const pjRows = new Map([
+    ['job-run', { job_id: 'job-run', stage: 'chunkRender', progress: 0.5, cost_actual_json: '{"a":1}' }],
+    ['job-q1', { job_id: 'job-q1', stage: 'pending', progress: 0, cost_actual_json: null }],
+    ['job-q2', { job_id: 'job-q2', stage: 'pending', progress: 0, cost_actual_json: null }],
+  ]);
+
   class FakeStmt {
     constructor(db, sql) {
       this.database = db;
@@ -169,10 +177,30 @@ test('sqlite-3-table-cache-and-write-invalidation', () => {
     }
     get(id) {
       dbGets++;
-      return rows.get(id);
+      if (this.source.includes('workflows')) return wfRows.get(id);
+      if (this.source.includes('pipeline_jobs')) {
+        const r = pjRows.get(id);
+        if (!r) return undefined;
+        return this.source.includes('SELECT *') ? { ...r, extra: 'full' } : { stage: r.stage, progress: r.progress };
+      }
+      return undefined;
     }
-    run(id, name) {
-      rows.set(id, { id, name });
+    run(...args) {
+      if (this.source.includes('workflows')) {
+        wfRows.set(args[1] || args[0], { id: args[1] || args[0], name: 'Updated' });
+      } else if (this.source.includes('pipeline_jobs')) {
+        if (args.length === 1 && typeof args[0] === 'object' && args[0].job_id) {
+          const r = pjRows.get(args[0].job_id);
+          if (r) r.progress = args[0].progress;
+        } else if (this.source.includes('WHERE job_id = ?')) {
+          const id = args[args.length - 1];
+          const r = pjRows.get(id);
+          if (r) r.stage = args[0];
+        } else {
+          // bulk update
+          for (const r of pjRows.values()) r.stage = 'paused';
+        }
+      }
       return { changes: 1 };
     }
   }
@@ -182,44 +210,86 @@ test('sqlite-3-table-cache-and-write-invalidation', () => {
   }
 
   let clock = 50000;
-  const h = install({ app: null, Database: FakeDb, sqlTtlMs: 2000, now: () => clock, publishGlobal: false });
+  const h = install({ app: null, Database: FakeDb, sqlTtlMs: 60000, now: () => clock, publishGlobal: false });
   const db = new FakeDb();
-  const sGet = db.prepare('SELECT * FROM workflows WHERE id = ?');
-  const sMiss = db.prepare('SELECT * FROM job_render_permits WHERE job_id = ?');
-  const sUpd = db.prepare('UPDATE workflows SET name = ? WHERE id = ?');
+  const sWf = db.prepare('SELECT * FROM workflows WHERE id = ?');
+  const sPerm = db.prepare('SELECT * FROM job_render_permits WHERE job_id = ?');
+  const sPjAll = db.prepare('SELECT * FROM pipeline_jobs WHERE job_id = ?');
+  const sPjSum = db.prepare(`SELECT stage, stage_detail, progress, steps_json, cost_estimate_json,
+               provider_stats_json, project_slug, thumbnail_path, thumbnails_json,
+               description_text, delete_final_after, folder_id
+        FROM pipeline_jobs WHERE job_id = ?`);
+  const sPjUpdNamed = db.prepare('UPDATE pipeline_jobs SET progress = @progress WHERE job_id = @job_id');
+  const sPjUpdPos = db.prepare('UPDATE pipeline_jobs SET stage = ? WHERE job_id = ?');
+  const sPjBulk = db.prepare("UPDATE pipeline_jobs SET stage = 'paused' WHERE job_id IN (SELECT id FROM queue_jobs)");
+  const sWfUpd = db.prepare('UPDATE workflows SET name = ? WHERE id = ?');
 
-  // Hit + shallow clone protection
-  const a = sGet.get('wf-1');
+  // Workflows hit + shallow clone protection
+  const a = sWf.get('wf-1');
   assert.equal(a.name, 'Doc');
-  assert.equal(dbGets, 1);
   a.name = 'MUTATED';
-  const b = sGet.get('wf-1');
-  assert.equal(b.name, 'Doc'); // clone protected!
+  assert.equal(sWf.get('wf-1').name, 'Doc');
   assert.equal(dbGets, 1);
-  assert.equal(h.stats.sqlCacheHits, 1);
 
-  // Caches undefined too (167 queued jobs without permits!)
-  assert.equal(sMiss.get('job-q1'), undefined);
-  assert.equal(sMiss.get('job-q1'), undefined);
+  // Undefined cached (queued jobs without permits)
+  assert.equal(sPerm.get('job-q1'), undefined);
+  assert.equal(sPerm.get('job-q1'), undefined);
   assert.equal(dbGets, 2);
-  assert.equal(h.stats.sqlCacheHits, 2);
 
-  // Write invalidates immediately
-  sUpd.run('wf-1', 'Updated');
-  const c = sGet.get('wf-1');
-  assert.equal(c.name, 'Updated');
-  assert.equal(dbGets, 3);
+  // pipeline_jobs summary & SELECT * cached in separate buckets!
+  assert.equal(sPjSum.get('job-run').progress, 0.5);
+  assert.equal(sPjAll.get('job-run').extra, 'full');
+  assert.equal(sPjSum.get('job-q1').stage, 'pending');
+  assert.equal(sPjSum.get('job-q2').stage, 'pending');
+  assert.equal(dbGets, 6);
+  // All 4 hit cache now
+  assert.equal(sPjSum.get('job-run').progress, 0.5);
+  assert.equal(sPjAll.get('job-run').extra, 'full');
+  assert.equal(sPjSum.get('job-q1').stage, 'pending');
+  assert.equal(sPjSum.get('job-q2').stage, 'pending');
+  assert.equal(dbGets, 6);
 
-  // Uninstall restores prototype cleanly
+  // Per-job_id named UPDATE invalidates ONLY job-run (both buckets!), NOT job-q1 or job-q2!
+  sPjUpdNamed.run({ job_id: 'job-run', progress: 0.75 });
+  assert.equal(h.stats.sqlCacheKeyInvalidations, 1);
+  assert.equal(sPjSum.get('job-q1').stage, 'pending'); // STILL cached!
+  assert.equal(sPjSum.get('job-q2').stage, 'pending'); // STILL cached!
+  assert.equal(dbGets, 6);
+  assert.equal(sPjSum.get('job-run').progress, 0.75); // fresh read!
+  assert.equal(sPjAll.get('job-run').progress, 0.75); // fresh read!
+  assert.equal(dbGets, 8);
+
+  // Per-job_id positional UPDATE invalidates ONLY job-q1, NOT job-q2!
+  sPjUpdPos.run('running', 'job-q1');
+  assert.equal(h.stats.sqlCacheKeyInvalidations, 2);
+  assert.equal(sPjSum.get('job-q2').stage, 'pending'); // STILL cached!
+  assert.equal(dbGets, 8);
+  assert.equal(sPjSum.get('job-q1').stage, 'running'); // fresh read!
+  assert.equal(dbGets, 9);
+
+  // Bulk UPDATE clears ENTIRE pipeline_jobs cache conservatively!
+  sPjBulk.run();
+  assert.equal(h.stats.sqlCacheInvalidations, 1);
+  assert.equal(sPjSum.get('job-q2').stage, 'paused'); // fresh read!
+  assert.equal(dbGets, 10);
+
+  // Workflow update invalidates wf-1
+  sWfUpd.run('Updated', 'wf-1');
+  assert.equal(sWf.get('wf-1').name, 'Updated');
+  assert.equal(dbGets, 11);
+
   assert.equal(h.uninstall(), true);
-  sGet.get('wf-1');
-  assert.equal(dbGets, 4);
+  sWf.get('wf-1');
+  assert.equal(dbGets, 12);
 });
 
 test('path-matching', () => {
   assert.equal(isQueueGetPath('/api/queue'), true);
   assert.equal(isQueueGetPath('/api/queue?summary=1&recentLimit=12'), true);
+  assert.equal(isQueueGetPath('/api/v1/queue?limit=12'), true);
   assert.equal(isQueueGetPath('/api/queue/counts'), false);
+  assert.equal(isQueueMutationPath('/api/v1/queue/pause'), true);
+  assert.equal(isQueueMutationPath('/api/v1/jobs/123'), true);
 });
 
 console.log(`ALL ${passed} TESTS PASSED`);

@@ -1,46 +1,45 @@
 'use strict';
-// Live zero-restart /api/queue & SB() event-loop unblocker (H12).
-// Problem: with 167+ queued jobs + 11 running jobs, each GET /api/queue calls SB() -> 192x bv() ->
-// ~768 synchronous SQLite queries (workflows, job_render_permits, pipeline_jobs, playback_artifacts)
-// + 800x JSON.parse() = 2.6s synchronous main-thread freeze + 1.7s Major GC = 4.3s stall!
+// Live zero-restart /api/queue & SB() event-loop + GC unblocker (H12 v3 / vf-queue-turbo-v2).
+// Problem: with 165+ queued jobs + 11 running jobs, each GET /api/queue or /api/v1/queue calls
+// SB() -> 190x bv() -> ~760 synchronous SQLite queries (workflows, job_render_permits ~24 MB,
+// pipeline_jobs ~27 MB, playback_artifacts) -> 41+ MB V8 heap churn every 8s = 2.25s Major GC!
 // When :8000 Recv-Q fills with timed-out CLOSE-WAIT GET /api/queue clients, Express still executes
 // SB() for every dead socket (positive-feedback death spiral pinning Recv-Q at 511/511).
 // Fix (3 safe layers, 100% reversible via uninstall()):
 //   1. Drop already-aborted/CLOSE-WAIT (socket.readyState === 'writeOnly' || destroyed) GET requests
 //      immediately before executing heavy route handlers (zero data sent to dead socket).
-//   2. Short 3s per-credential (SHA-256 of Cookie + Authorization) 200-OK response cache for
-//      GET /api/queue (never caches unauthenticated or non-200 responses; immediately cleared on any
-//      non-GET request to /api/queue or /api/jobs).
-//   3. Short 2s SQLite read cache on Statement.prototype.get for the 3 hot single-key lookups
-//      called 192x per SB(): workflows, job_render_permits, playback_artifacts (shallow-cloned,
-//      immediately invalidated on any write statement mentioning that table).
+//   2. Short 12s per-credential (SHA-256 of Cookie + Authorization) 200-OK response cache for
+//      GET /api/queue & GET /api/v1/queue (never caches unauthenticated or non-200 responses;
+//      immediately cleared on any non-GET request to /api/(v1/)queue or /api/(v1/)jobs).
+//   3. 60s SQLite read cache on Statement.prototype.get for the 4 hot single-key lookups called
+//      190x per SB(): workflows, job_render_permits, playback_artifacts, and pipeline_jobs
+//      (shallow-cloned, instant exact per-job_id invalidation on single-row writes and conservative
+//      full-table invalidation on any bulk/ambiguous write).
 
 const crypto = require('node:crypto');
 
-const DEFAULT_HTTP_TTL_MS = 8000;
+const DEFAULT_HTTP_TTL_MS = 12000;
 const DEFAULT_HTTP_MAX = 32;
-const DEFAULT_SQL_TTL_MS = 5000;
-const DEFAULT_SQL_MAX = 512;
+const DEFAULT_SQL_TTL_MS = 60000;
+const DEFAULT_SQL_MAX = 1024;
+const MAX_CACHED_ROW_BYTES = 2 * 1024 * 1024;
+const MAX_SQL_MATCH_CACHE = 512;
 
-const SQL_TARGETS = [
-  {
-    name: 'workflows',
-    sql: 'SELECT * FROM workflows WHERE id = ?',
-    tablePattern: /\bworkflows\b/i,
-  },
-  {
-    name: 'job_render_permits',
-    sql: 'SELECT * FROM job_render_permits WHERE job_id = ?',
-    tablePattern: /\bjob_render_permits\b/i,
-  },
-  {
-    name: 'playback_artifacts',
-    sql: 'SELECT status FROM playback_artifacts WHERE job_id = ?',
-    tablePattern: /\bplayback_artifacts\b/i,
-  },
+const TABLE_SPECS = [
+  { name: 'workflows', idCol: 'id', pattern: /\bworkflows\b/i },
+  { name: 'job_render_permits', idCol: 'job_id', pattern: /\bjob_render_permits\b/i },
+  { name: 'playback_artifacts', idCol: 'job_id', pattern: /\bplayback_artifacts\b/i },
+  { name: 'pipeline_jobs', idCol: 'job_id', pattern: /\bpipeline_jobs\b/i },
 ];
 
-const SQL_BY_EXACT = new Map(SQL_TARGETS.map(t => [t.sql, t]));
+const EXACT_READ_TARGETS = new Map([
+  ['SELECT * FROM workflows WHERE id = ?', { table: 'workflows', bucket: 'wf_all' }],
+  ['SELECT * FROM job_render_permits WHERE job_id = ?', { table: 'job_render_permits', bucket: 'jrp_all' }],
+  ['SELECT status FROM playback_artifacts WHERE job_id = ?', { table: 'playback_artifacts', bucket: 'pa_status' }],
+  ['SELECT * FROM pipeline_jobs WHERE job_id = ?', { table: 'pipeline_jobs', bucket: 'pj_all' }],
+]);
+
+const PIPELINE_JOBS_SELECT_RE = /^SELECT\s+(?:\*|[a-z0-9_,\s]+)\s+FROM\s+pipeline_jobs\s+WHERE\s+job_id\s*=\s*\?$/i;
 
 function normalizeSql(sql) {
   return typeof sql === 'string' ? sql.replace(/\s+/g, ' ').trim() : '';
@@ -56,13 +55,23 @@ function hashCredentials(req) {
 function isQueueGetPath(url) {
   if (typeof url !== 'string') return false;
   const pathOnly = url.split('?')[0];
-  return pathOnly === '/api/queue' || pathOnly === '/api/queue/';
+  return (
+    pathOnly === '/api/queue' ||
+    pathOnly === '/api/queue/' ||
+    pathOnly === '/api/v1/queue' ||
+    pathOnly === '/api/v1/queue/'
+  );
 }
 
 function isQueueMutationPath(url) {
   if (typeof url !== 'string') return false;
   const pathOnly = url.split('?')[0];
-  return pathOnly.startsWith('/api/queue') || pathOnly.startsWith('/api/jobs');
+  return (
+    pathOnly.startsWith('/api/queue') ||
+    pathOnly.startsWith('/api/jobs') ||
+    pathOnly.startsWith('/api/v1/queue') ||
+    pathOnly.startsWith('/api/v1/jobs')
+  );
 }
 
 function isDeadGetRequest(req, res) {
@@ -78,6 +87,69 @@ function cloneRow(row) {
   if (row === undefined || row === null) return row;
   if (typeof row === 'object' && !Array.isArray(row)) return { ...row };
   return row;
+}
+
+function estimateRowBytes(row) {
+  if (!row || typeof row !== 'object') return 0;
+  let total = 0;
+  for (const v of Object.values(row)) {
+    if (typeof v === 'string') total += v.length;
+    else if (Buffer.isBuffer(v)) total += v.byteLength;
+  }
+  return total;
+}
+
+function classifyReadSql(src) {
+  if (typeof src !== 'string' || src.length > 600) return null;
+  const direct = EXACT_READ_TARGETS.get(src);
+  if (direct) return direct;
+  const norm = normalizeSql(src);
+  const exact = EXACT_READ_TARGETS.get(norm);
+  if (exact) return exact;
+  if (PIPELINE_JOBS_SELECT_RE.test(norm)) {
+    return { table: 'pipeline_jobs', bucket: norm };
+  }
+  return null;
+}
+
+// Pre-analyze a write statement so invalidation can safely target a single idCol when unambiguous,
+// and fail closed (clear whole table cache) for any bulk/multi-row/subquery write.
+function classifyWriteSql(src) {
+  if (typeof src !== 'string') return null;
+  const matched = [];
+  let norm = null;
+  for (const spec of TABLE_SPECS) {
+    if (!src.includes(spec.name) && !spec.pattern.test(src)) continue;
+    if (norm === null) norm = normalizeSql(src);
+    const idCol = spec.idCol;
+    const singleNamedWhere = new RegExp(`\\bWHERE\\s+${idCol}\\s*=\\s*[@:$]${idCol}\\s*$`, 'i').test(norm);
+    const singlePosWhere = new RegExp(`\\bWHERE\\s+${idCol}\\s*=\\s*\\?\\s*$`, 'i').test(norm);
+    const isSingleInsert =
+      /^INSERT\b/i.test(norm) &&
+      !/\bSELECT\b/i.test(norm) &&
+      new RegExp(`[@:$]${idCol}\\b`, 'i').test(norm);
+    const mode = singleNamedWhere || isSingleInsert ? 'named' : singlePosWhere ? 'lastPos' : 'all';
+    matched.push({ table: spec.name, idCol, mode });
+  }
+  return matched.length > 0 ? matched : null;
+}
+
+function extractSingleKey(entry, args) {
+  if (entry.mode === 'named') {
+    if (args.length === 1 && args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])) {
+      const v = args[0][entry.idCol];
+      if (typeof v === 'string' && v.length > 0) return v;
+    }
+    return null;
+  }
+  if (entry.mode === 'lastPos') {
+    if (args.length >= 1) {
+      const last = args[args.length - 1];
+      if (typeof last === 'string' && last.length > 0) return last;
+    }
+    return null;
+  }
+  return null;
 }
 
 function install({
@@ -96,7 +168,7 @@ function install({
 
   let active = true;
   const stats = {
-    version: 'vf-queue-turbo-v1',
+    version: 'vf-queue-turbo-v2',
     installedAt: new Date().toISOString(),
     httpTtlMs,
     sqlTtlMs,
@@ -108,11 +180,14 @@ function install({
     sqlCacheHits: 0,
     sqlCacheMisses: 0,
     sqlCacheInvalidations: 0,
+    sqlCacheKeyInvalidations: 0,
+    sqlCacheSkippedLarge: 0,
+    sqlByTableHits: {},
     middlewareInstalled: false,
     sqlHookInstalled: false,
   };
 
-  // --- Layer 1 & 2: Express middleware (dead CLOSE-WAIT dropper + per-credential /api/queue cache) ---
+  // --- Layer 1 & 2: Express middleware (dead CLOSE-WAIT dropper + per-credential /api(/v1)/queue cache) ---
   const httpCache = new Map();
   let installedLayer = null;
   let routerStack = null;
@@ -134,13 +209,13 @@ function install({
 
     const url = req.originalUrl || req.url || '';
 
-    // Invalidate queue cache on any mutating request to /api/queue or /api/jobs
+    // Invalidate queue cache on any mutating request to /api/(v1/)queue or /api/(v1/)jobs
     if (req.method !== 'GET' && req.method !== 'HEAD' && isQueueMutationPath(url)) {
       clearHttpCache();
       return next();
     }
 
-    // Layer 2: per-credential short cache for GET /api/queue (200 OK JSON only)
+    // Layer 2: per-credential short cache for GET /api/queue and GET /api/v1/queue (200 OK JSON only)
     if (httpTtlMs > 0 && req.method === 'GET' && isQueueGetPath(url)) {
       const credHash = hashCredentials(req);
       if (credHash) {
@@ -204,14 +279,20 @@ function install({
 
   if (app && (app._router?.stack || app.router?.stack)) {
     const stack = app._router?.stack || app.router?.stack;
-    // Register a genuine Express Layer via app.use(), then place it right before the /api/queue
-    // router (AFTER Express's built-in query & expressInit layers that attach res.json/res.send!).
+    // Register a genuine Express Layer via app.use(), then place it right before the earliest
+    // /api/queue or /api/v1/queue router (AFTER Express's built-in query & expressInit layers!).
     const prevLen = stack.length;
     app.use(vfQueueTurboMiddleware);
     if (stack.length > prevLen) {
       installedLayer = stack.pop();
-      let insertAt = stack.findIndex(l => l && l.regexp && l.regexp.test('/api/queue') && !l.regexp.test('/__vf_probe_nonmatch__'));
-      if (insertAt < 0) insertAt = Math.min(2, stack.length);
+      let insertAt = stack.findIndex(
+        l =>
+          l &&
+          l.regexp &&
+          (l.regexp.test('/api/queue') || l.regexp.test('/api/v1/queue')) &&
+          !l.regexp.test('/__vf_probe_nonmatch__')
+      );
+      if (insertAt < 2) insertAt = Math.min(2, stack.length);
       stack.splice(insertAt, 0, installedLayer);
       routerStack = stack;
       stats.middlewareInstalled = true;
@@ -219,39 +300,80 @@ function install({
     }
   }
 
-  // --- Layer 3: SQLite read cache for workflows, job_render_permits, playback_artifacts ---
+  // --- Layer 3: SQLite read cache for workflows, job_render_permits, playback_artifacts, pipeline_jobs ---
   let StatementProto = null;
   let origRun = null;
   let origGet = null;
   let wrappedRun = null;
   let wrappedGet = null;
   const sqlCachesByDb = new WeakMap();
+  const readMatchCache = new Map();
+  const writeMatchCache = new Map();
 
-  function getTableCache(db, tableName) {
+  function getReadTarget(src) {
+    if (typeof src !== 'string') return null;
+    if (readMatchCache.has(src)) return readMatchCache.get(src);
+    const target = classifyReadSql(src);
+    if (readMatchCache.size < MAX_SQL_MATCH_CACHE) readMatchCache.set(src, target);
+    return target;
+  }
+
+  function getWriteTargets(src) {
+    if (typeof src !== 'string') return null;
+    if (writeMatchCache.has(src)) return writeMatchCache.get(src);
+    const targets = classifyWriteSql(src);
+    if (writeMatchCache.size < MAX_SQL_MATCH_CACHE) writeMatchCache.set(src, targets);
+    return targets;
+  }
+
+  function getTableState(db, tableName) {
     let perDb = sqlCachesByDb.get(db);
     if (!perDb) {
       perDb = new Map();
       sqlCachesByDb.set(db, perDb);
     }
-    let m = perDb.get(tableName);
-    if (!m) {
-      m = new Map();
-      perDb.set(tableName, m);
+    let st = perDb.get(tableName);
+    if (!st) {
+      // entries: cacheKey ("bucket\0id") -> { value, expiresAt, id }
+      // byId: id -> Set<cacheKey> (for O(1) exact per-job_id invalidation!)
+      st = { entries: new Map(), byId: new Map() };
+      perDb.set(tableName, st);
     }
-    return m;
+    return st;
   }
 
-  function invalidateSqlForWrite(db, src) {
+  function deleteCacheKey(st, cacheKey) {
+    const existing = st.entries.get(cacheKey);
+    if (!existing) return;
+    st.entries.delete(cacheKey);
+    const set = st.byId.get(existing.id);
+    if (set) {
+      set.delete(cacheKey);
+      if (set.size === 0) st.byId.delete(existing.id);
+    }
+  }
+
+  function invalidateSqlForWrite(db, src, args) {
     if (!db || typeof src !== 'string') return;
     const perDb = sqlCachesByDb.get(db);
     if (!perDb) return;
-    for (const target of SQL_TARGETS) {
-      if (src.includes(target.name) || target.tablePattern.test(src)) {
-        const m = perDb.get(target.name);
-        if (m && m.size > 0) {
-          m.clear();
-          stats.sqlCacheInvalidations++;
+    const targets = getWriteTargets(src);
+    if (!targets) return;
+    for (const entry of targets) {
+      const st = perDb.get(entry.table);
+      if (!st || st.entries.size === 0) continue;
+      const singleKey = extractSingleKey(entry, args);
+      if (singleKey !== null) {
+        const keys = st.byId.get(singleKey);
+        if (keys && keys.size > 0) {
+          for (const k of keys) st.entries.delete(k);
+          st.byId.delete(singleKey);
+          stats.sqlCacheKeyInvalidations++;
         }
+      } else {
+        st.entries.clear();
+        st.byId.clear();
+        stats.sqlCacheInvalidations++;
       }
     }
   }
@@ -273,7 +395,7 @@ function install({
       try {
         return origRun.apply(this, args);
       } finally {
-        invalidateSqlForWrite(db, src);
+        invalidateSqlForWrite(db, src, args);
       }
     };
 
@@ -285,32 +407,41 @@ function install({
         try {
           return origGet.apply(this, args);
         } finally {
-          invalidateSqlForWrite(db, src);
+          invalidateSqlForWrite(db, src, args);
         }
       }
       if (db && args.length === 1 && typeof args[0] === 'string') {
-        let target = SQL_BY_EXACT.get(src);
-        if (!target && typeof src === 'string' && src.length < 120) {
-          target = SQL_BY_EXACT.get(normalizeSql(src));
-        }
+        const target = getReadTarget(src);
         if (target) {
-          const cache = getTableCache(db, target.name);
-          const key = args[0];
+          const st = getTableState(db, target.table);
+          const id = args[0];
+          const cacheKey = target.bucket + '\0' + id;
           const t = now();
-          const hit = cache.get(key);
+          const hit = st.entries.get(cacheKey);
           if (hit && t < hit.expiresAt) {
             stats.sqlCacheHits++;
+            stats.sqlByTableHits[target.table] = (stats.sqlByTableHits[target.table] || 0) + 1;
             return cloneRow(hit.value);
           }
-          if (hit) cache.delete(key);
+          if (hit) deleteCacheKey(st, cacheKey);
           stats.sqlCacheMisses++;
           const row = origGet.apply(this, args);
           if (row === undefined || (row !== null && typeof row === 'object' && !Array.isArray(row))) {
-            if (cache.size >= sqlMaxPerTable) {
-              const oldest = cache.keys().next().value;
-              if (oldest !== undefined) cache.delete(oldest);
+            if (estimateRowBytes(row) > MAX_CACHED_ROW_BYTES) {
+              stats.sqlCacheSkippedLarge++;
+              return row;
             }
-            cache.set(key, { value: cloneRow(row), expiresAt: t + sqlTtlMs });
+            if (st.entries.size >= sqlMaxPerTable) {
+              const oldest = st.entries.keys().next().value;
+              if (oldest !== undefined) deleteCacheKey(st, oldest);
+            }
+            st.entries.set(cacheKey, { value: cloneRow(row), expiresAt: t + sqlTtlMs, id });
+            let set = st.byId.get(id);
+            if (!set) {
+              set = new Set();
+              st.byId.set(id, set);
+            }
+            set.add(cacheKey);
           }
           return row;
         }
@@ -355,6 +486,8 @@ module.exports = {
   isQueueGetPath,
   isQueueMutationPath,
   hashCredentials,
+  classifyReadSql,
+  classifyWriteSql,
   DEFAULT_HTTP_TTL_MS,
   DEFAULT_SQL_TTL_MS,
 };
