@@ -976,6 +976,8 @@ export function installCustom({ app, db, requireOwner, runtimePath }) {
   if (modEnabled('chunkWatchdog')) process.env.VIDFORGE_CHUNK_RENDER_STALL_MS = String(chunkStallMs(process.env.VIDFORGE_CHUNK_RENDER_STALL_MS));
   globalThis.__vfCustomApp = app;
   globalThis.__vfCustomOwner = requireOwner;
+  // 2026-11-29: drop dead CLOSE-WAIT GET sockets + per-credential 3s /api/queue cache + 2s SQLite read cache for workflows/permits/playback (H12).
+  if (process.env.VF_QUEUE_TURBO !== '0') { try { const req = process.getBuiltinModule('module').createRequire(import.meta.url); let Db = null; try { Db = req('better-sqlite3'); } catch { try { Db = req('/app/node_modules/better-sqlite3'); } catch {} } req('./vf-queue-turbo.cjs').install({ app, Database: Db }); } catch (error) { console.error('[vf-custom] vf-queue-turbo unavailable', error); } }
   loadCustomSettings(db);
   app.get('/api/vf-custom/settings', requireOwner, (_req, res) => res.json({ settings: customSettings, defaults: CUSTOM_DEFAULTS }));
   app.patch('/api/vf-custom/settings', requireOwner, (req, res) => {

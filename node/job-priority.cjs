@@ -14,6 +14,8 @@ const TIERS = { completed: 0, assembly: 0, 'chunk-composition': 1, segments: 2, 
 const EARLY_TIERS = { planning: 0, preparation: 1, completed: 2, assembly: 2, 'chunk-composition': 3, segments: 4 };
 const UNKNOWN_TIER = 5;
 const { schedulingSettings } = require('./scheduling-settings.cjs');
+let vfWaitersFast = null;
+try { vfWaitersFast = require('./vf-waiters-fast.cjs'); } catch {}
 const BUCKETS = 20;
 
 // vf-custom:planning-tier0-guard-v1 (2026-11-28): once a job has completed segments
@@ -84,6 +86,9 @@ function createJobPriority({ getJobs, getLanes, progress, getDb, wake = () => {}
     try {
       const jobs = getJobs(), lanes = getLanes();
       if (!(jobs instanceof Map) || !(lanes instanceof Map)) return 0;
+      if (vfWaitersFast && process.env.VF_WAITERS_FAST !== '0') {
+        try { vfWaitersFast.install(lanes); } catch {}
+      }
       const current = settings();
       const updates = new Map(), early = current.earlyPhasePriority === true, shortMax = shortMaxOf(current);
       stats.early = early;
