@@ -92,7 +92,8 @@ function cloneRow(row) {
 function estimateRowBytes(row) {
   if (!row || typeof row !== 'object') return 0;
   let total = 0;
-  for (const v of Object.values(row)) {
+  for (const k in row) {
+    const v = row[k];
     if (typeof v === 'string') total += v.length;
     else if (Buffer.isBuffer(v)) total += v.byteLength;
   }
@@ -113,17 +114,23 @@ function classifyReadSql(src) {
 }
 
 // Pre-analyze a write statement so invalidation can safely target a single idCol when unambiguous,
-// and fail closed (clear whole table cache) for any bulk/multi-row/subquery write.
+// and fail closed (clear whole table cache) for any bulk/multi-row/subquery/OR write.
 function classifyWriteSql(src) {
   if (typeof src !== 'string') return null;
+  if (/^\s*PRAGMA\b/i.test(src)) return null;
   const matched = [];
   let norm = null;
   for (const spec of TABLE_SPECS) {
     if (!src.includes(spec.name) && !spec.pattern.test(src)) continue;
-    if (norm === null) norm = normalizeSql(src);
+    if (norm === null) norm = normalizeSql(src).replace(/;+\s*$/, '');
     const idCol = spec.idCol;
-    const singleNamedWhere = new RegExp(`\\bWHERE\\s+${idCol}\\s*=\\s*[@:$]${idCol}\\s*$`, 'i').test(norm);
-    const singlePosWhere = new RegExp(`\\bWHERE\\s+${idCol}\\s*=\\s*\\?\\s*$`, 'i').test(norm);
+    const whereIdx = norm.search(/\bWHERE\b/i);
+    const wherePart = whereIdx >= 0 ? norm.slice(whereIdx) : '';
+    const hasOr = /\bOR\b/i.test(wherePart);
+    const singleNamedWhere =
+      !hasOr &&
+      new RegExp(`\\bWHERE\\s+${idCol}\\s*=\\s*[@:$]${idCol}(?:\\s+AND\\b|$)`, 'i').test(wherePart);
+    const singlePosWhere = new RegExp(`\\bWHERE\\s+${idCol}\\s*=\\s*\\?\\s*$`, 'i').test(wherePart);
     const isSingleInsert =
       /^INSERT\b/i.test(norm) &&
       !/\bSELECT\b/i.test(norm) &&

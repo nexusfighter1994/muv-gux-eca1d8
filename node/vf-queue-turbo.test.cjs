@@ -220,6 +220,8 @@ test('sqlite-4-table-cache-per-job-invalidation-and-bulk-clear', () => {
                description_text, delete_final_after, folder_id
         FROM pipeline_jobs WHERE job_id = ?`);
   const sPjUpdNamed = db.prepare('UPDATE pipeline_jobs SET progress = @progress WHERE job_id = @job_id');
+  const sPjUpdNamedAnd = db.prepare('UPDATE pipeline_jobs SET progress = @progress WHERE job_id = @job_id AND stage != \'completed\'');
+  const sPjUpdNamedOr = db.prepare('UPDATE pipeline_jobs SET progress = @progress WHERE job_id = @job_id OR stage = \'pending\'');
   const sPjUpdPos = db.prepare('UPDATE pipeline_jobs SET stage = ? WHERE job_id = ?');
   const sPjBulk = db.prepare("UPDATE pipeline_jobs SET stage = 'paused' WHERE job_id IN (SELECT id FROM queue_jobs)");
   const sWfUpd = db.prepare('UPDATE workflows SET name = ? WHERE id = ?');
@@ -259,28 +261,44 @@ test('sqlite-4-table-cache-per-job-invalidation-and-bulk-clear', () => {
   assert.equal(sPjAll.get('job-run').progress, 0.75); // fresh read!
   assert.equal(dbGets, 8);
 
-  // Per-job_id positional UPDATE invalidates ONLY job-q1, NOT job-q2!
-  sPjUpdPos.run('running', 'job-q1');
+  // Per-job_id named UPDATE with trailing AND invalidates ONLY job-run, NOT job-q1/job-q2!
+  sPjUpdNamedAnd.run({ job_id: 'job-run', progress: 0.85 });
   assert.equal(h.stats.sqlCacheKeyInvalidations, 2);
+  assert.equal(h.stats.sqlCacheInvalidations, 0);
+  assert.equal(sPjSum.get('job-q1').stage, 'pending'); // STILL cached!
   assert.equal(sPjSum.get('job-q2').stage, 'pending'); // STILL cached!
   assert.equal(dbGets, 8);
-  assert.equal(sPjSum.get('job-q1').stage, 'running'); // fresh read!
+  assert.equal(sPjSum.get('job-run').progress, 0.85); // fresh read!
   assert.equal(dbGets, 9);
+
+  // Per-job_id positional UPDATE invalidates ONLY job-q1, NOT job-q2!
+  sPjUpdPos.run('running', 'job-q1');
+  assert.equal(h.stats.sqlCacheKeyInvalidations, 3);
+  assert.equal(sPjSum.get('job-q2').stage, 'pending'); // STILL cached!
+  assert.equal(dbGets, 9);
+  assert.equal(sPjSum.get('job-q1').stage, 'running'); // fresh read!
+  assert.equal(dbGets, 10);
+
+  // WHERE with OR MUST fail-closed and clear whole table cache!
+  sPjUpdNamedOr.run({ job_id: 'job-run', progress: 0.9 });
+  assert.equal(h.stats.sqlCacheInvalidations, 1);
+  assert.equal(sPjSum.get('job-q2').stage, 'pending'); // re-read after full clear!
+  assert.equal(dbGets, 11);
 
   // Bulk UPDATE clears ENTIRE pipeline_jobs cache conservatively!
   sPjBulk.run();
-  assert.equal(h.stats.sqlCacheInvalidations, 1);
+  assert.equal(h.stats.sqlCacheInvalidations, 2);
   assert.equal(sPjSum.get('job-q2').stage, 'paused'); // fresh read!
-  assert.equal(dbGets, 10);
+  assert.equal(dbGets, 12);
 
   // Workflow update invalidates wf-1
   sWfUpd.run('Updated', 'wf-1');
   assert.equal(sWf.get('wf-1').name, 'Updated');
-  assert.equal(dbGets, 11);
+  assert.equal(dbGets, 13);
 
   assert.equal(h.uninstall(), true);
   sWf.get('wf-1');
-  assert.equal(dbGets, 12);
+  assert.equal(dbGets, 14);
 });
 
 test('path-matching', () => {
