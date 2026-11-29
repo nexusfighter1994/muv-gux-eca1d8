@@ -20,6 +20,17 @@ const DEFAULT_HEAVY_THRESHOLD = 50;
 const DEFAULT_HEAVY_INTERVAL_MS = 200;
 const DEFAULT_CK_COALESCE_MS = 150;
 const DEFAULT_LIGHT_BURST_MS = 20;
+const JOB_WORK_SYMBOL = Symbol.for('vidforge.job-work');
+
+// Always detach timers & drained scheduler pumps from any active job's AsyncLocalStorage
+// so an aborted job's vidforge.job-work store can NEVER leak across setTimeout into other jobs.
+function runDetached(fn) {
+  const ctx = globalThis[JOB_WORK_SYMBOL]?.context;
+  if (ctx && typeof ctx.exit === 'function' && ctx.getStore?.() !== undefined) {
+    return ctx.exit(fn);
+  }
+  return fn();
+}
 
 function createCoalescer({
   origCk,
@@ -43,7 +54,7 @@ function createCoalescer({
   let cfg = { heavyThreshold, heavyIntervalMs, ckCoalesceMs, lightBurstMs };
 
   const stats = {
-    version: 'vf-scheduler-coalesce-v1',
+    version: 'vf-scheduler-coalesce-v2',
     installedAt: new Date().toISOString(),
     active: true,
     heavyThreshold: cfg.heavyThreshold,
@@ -92,7 +103,7 @@ function createCoalescer({
     stats.skExecuted++;
     let p;
     try {
-      p = Promise.resolve(origSk(lane));
+      p = Promise.resolve(runDetached(() => origSk(lane)));
     } catch (err) {
       p = Promise.reject(err);
     }
@@ -121,12 +132,12 @@ function createCoalescer({
     if (!pend || pend.scheduled) return;
     pend.scheduled = true;
 
-    const fire = () => {
+    const fire = () => runDetached(() => {
       if (st.pending !== pend) return;
       st.pending = null;
       pend.timer = null;
       runLaneNow(lane, st, pend).catch(() => {});
-    };
+    });
 
     if (!active) {
       fire();
@@ -141,16 +152,16 @@ function createCoalescer({
       stats.skHeavyDelayed++;
       if (delay > 0) {
         pend.isImmediate = false;
-        pend.timer = setTimer(fire, delay);
+        pend.timer = runDetached(() => setTimer(fire, delay));
         if (pend.timer && typeof pend.timer.unref === 'function') pend.timer.unref();
       } else {
         pend.isImmediate = true;
-        pend.timer = scheduleImmediate(fire);
+        pend.timer = runDetached(() => scheduleImmediate(fire));
       }
     } else {
       stats.skLightYielded++;
       pend.isImmediate = true;
-      pend.timer = scheduleImmediate(fire);
+      pend.timer = runDetached(() => scheduleImmediate(fire));
     }
   }
 
@@ -210,7 +221,7 @@ function createCoalescer({
     const pend = { promise, resolve, reject, timer: null };
     ckPending = pend;
 
-    const fire = () => {
+    const fire = () => runDetached(() => {
       if (ckPending !== pend) return;
       ckPending = null;
       pend.timer = null;
@@ -218,14 +229,14 @@ function createCoalescer({
       Promise.resolve()
         .then(() => origCk())
         .then(pend.resolve, pend.reject);
-    };
+    });
 
     const delay = cfg.ckCoalesceMs;
     if (delay > 0) {
-      pend.timer = setTimer(fire, delay);
+      pend.timer = runDetached(() => setTimer(fire, delay));
       if (pend.timer && typeof pend.timer.unref === 'function') pend.timer.unref();
     } else {
-      pend.timer = scheduleImmediate(fire);
+      pend.timer = runDetached(() => scheduleImmediate(fire));
     }
     return promise;
   }
@@ -263,7 +274,7 @@ function createCoalescer({
       if (pend.timer) {
         try { clearTimer(pend.timer); } catch {}
       }
-      Promise.resolve().then(() => origCk()).then(pend.resolve, pend.reject);
+      runDetached(() => Promise.resolve().then(() => origCk()).then(pend.resolve, pend.reject));
     }
 
     // Flush any pending per-lane timers immediately
@@ -274,7 +285,7 @@ function createCoalescer({
         if (pend.timer && !pend.isImmediate) {
           try { clearTimer(pend.timer); } catch {}
         }
-        Promise.resolve().then(() => origSk(lane)).then(pend.resolve, pend.reject);
+        runDetached(() => Promise.resolve().then(() => origSk(lane)).then(pend.resolve, pend.reject));
       }
     }
 

@@ -114,6 +114,12 @@ if (process.env.VF_FFMPEG_BOOST !== '0') { try { process.getBuiltinModule('modul
 if (process.env.VF_SQLITE_TURBO !== '0') { try { const req = process.getBuiltinModule('module').createRequire(import.meta.url); let Db; try { Db = req('better-sqlite3'); } catch { Db = req('/app/node_modules/better-sqlite3'); } req('./vf-sqlite-turbo.cjs').install({ Database: Db }); } catch (error) { console.error('[vf-custom] vf-sqlite-turbo unavailable', error); } }
 // 2026-11-28: coalesce tiny LLM SSE micro-chunks (e.g. 1-byte "\n" frames -> >5k chunks/s) to eliminate $O() setTimeout/Promise.race GC storms.
 if (process.env.VF_SSE_COALESCE !== '0') { try { process.getBuiltinModule('module').createRequire(import.meta.url)('./vf-sse-coalesce.cjs').install(); } catch (error) { console.error('[vf-custom] vf-sse-coalesce unavailable', error); } }
+// 2026-11-29: fast 8 MiB application/octet-stream upload for local fflow POST /v1/upload (avoids 64 KiB openAsBlob crawl + Starlette request.form() double-copy).
+if (process.env.VF_UPLOAD_FIX !== '0') { try { process.getBuiltinModule('module').createRequire(import.meta.url)('./vf-upload-fix.cjs').install(); } catch (error) { console.error('[vf-custom] vf-upload-fix unavailable', error); } }
+// 2026-11-29: double b_roll_image candidate count per search query (7 -> 14 = 42 candidates across 3 queries; knob /data/runtime/vf-image-search-double.json).
+if (process.env.VF_IMAGE_SEARCH_DOUBLE !== '0') { try { process.getBuiltinModule('module').createRequire(import.meta.url)('./vf-image-search-double.cjs').install(); } catch (error) { console.error('[vf-custom] vf-image-search-double unavailable', error); } }
+// 2026-11-29: 4 MiB coalesced local fflow GET downloader + 4 MiB media/download stream HWM (companion to vf-upload-fix).
+if (process.env.VF_DOWNLOAD_FIX !== '0') { try { process.getBuiltinModule('module').createRequire(import.meta.url)('./vf-download-fix.cjs').install(); } catch (error) { console.error('[vf-custom] vf-download-fix unavailable', error); } }
 export function spawnProxyStats() { return globalThis.__vfSpawnProxy?.stats ?? null; }
 // Shared /proc snapshot for the native render memory sampler (proc-scan-cache-install.py).
 export const procScanTable = procScan.procScanTable;
@@ -249,6 +255,19 @@ export function installJobPriority(native) {
   if (!modEnabled('mapAdmission') || globalThis.__vfJobPriority) return globalThis.__vfJobPriority || null;
   const manager = jobPriority.createJobPriority(native);
   manager.start();
+  // 2026-11-29: prevent late-stage ffmpegHomeFallback (priority "") from starving Tier-0/1 early-stage audio jobs in ffmpeg lane.
+  if (process.env.VF_EARLY_PRIORITY_FIX !== '0') {
+    try {
+      process.getBuiltinModule('module').createRequire(import.meta.url)('./vf-early-priority-fix.cjs').install({
+        getJobs: native.getJobs,
+        getLanes: native.getLanes,
+        wake: native.wake,
+        getMemoryGate: native.getMemoryGate || null,
+        setMemoryGate: native.setMemoryGate || null,
+        jobPriority: manager,
+      });
+    } catch (error) { console.error('[vf-custom] vf-early-priority-fix unavailable', error); }
+  }
   return (globalThis.__vfJobPriority = manager);
 }
 export function installMapQueuePriority(native) {
@@ -978,6 +997,8 @@ export function installCustom({ app, db, requireOwner, runtimePath }) {
   globalThis.__vfCustomOwner = requireOwner;
   // 2026-11-29: drop dead CLOSE-WAIT GET sockets + per-credential 3s /api/queue cache + 2s SQLite read cache for workflows/permits/playback (H12).
   if (process.env.VF_QUEUE_TURBO !== '0') { try { const req = process.getBuiltinModule('module').createRequire(import.meta.url); let Db = null; try { Db = req('better-sqlite3'); } catch { try { Db = req('/app/node_modules/better-sqlite3'); } catch {} } req('./vf-queue-turbo.cjs').install({ app, Database: Db }); } catch (error) { console.error('[vf-custom] vf-queue-turbo unavailable', error); } }
+  // 2026-11-29: guard vidforge.job-work AsyncLocalStorage against leaked ghost stores from completed/superseded jobs.
+  if (process.env.VF_JOB_CONTEXT_GUARD !== '0') { try { process.getBuiltinModule('module').createRequire(import.meta.url)('./vf-job-context-guard.cjs').install(); } catch (error) { console.error('[vf-custom] vf-job-context-guard unavailable', error); } }
   loadCustomSettings(db);
   app.get('/api/vf-custom/settings', requireOwner, (_req, res) => res.json({ settings: customSettings, defaults: CUSTOM_DEFAULTS }));
   app.patch('/api/vf-custom/settings', requireOwner, (req, res) => {

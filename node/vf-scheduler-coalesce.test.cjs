@@ -9,7 +9,9 @@ async function test(name, fn) {
   console.log('PASS:', name);
 }
 
+const keepAlive = setInterval(() => {}, 1000);
 (async () => {
+  try {
   await test('ck-burst-coalesces-into-single-macrotask-pump', async () => {
     let ckRuns = 0;
     const c = createCoalescer({
@@ -126,5 +128,40 @@ async function test(name, fn) {
     c.uninstall();
   });
 
+  await test('detaches-from-vidforge-job-work-AsyncLocalStorage', async () => {
+    const { AsyncLocalStorage } = require('node:async_hooks');
+    const sym = Symbol.for('vidforge.job-work');
+    const prev = globalThis[sym];
+    const als = new AsyncLocalStorage();
+    globalThis[sym] = { context: als };
+    try {
+      const seenStores = [];
+      const c = createCoalescer({
+        origCk: async () => { seenStores.push(['ck', als.getStore()]); },
+        origSk: async (lane) => { seenStores.push(['sk:' + lane, als.getStore()]); },
+        getLaneWaiterCount: (lane) => (lane === 'heavy' ? 100 : 1),
+        ckCoalesceMs: 10,
+        heavyIntervalMs: 10,
+        lightBurstMs: 10,
+        publishGlobal: false,
+      });
+      await als.run({ jobId: 'dead-job-88e57796', aborted: true }, async () => {
+        await Promise.all([c.wrappedCk(), c.wrappedSk('light'), c.wrappedSk('heavy')]);
+      });
+      assert.equal(seenStores.length, 3);
+      for (const [label, store] of seenStores) {
+        assert.equal(store, undefined, `${label} must NOT inherit caller AsyncLocalStorage`);
+      }
+      c.uninstall();
+    } finally {
+      if (prev === undefined) delete globalThis[sym];
+      else globalThis[sym] = prev;
+    }
+  });
+
+  assert.equal(passed, 6);
   console.log(`ALL ${passed} TESTS PASSED`);
-})().catch(e => { console.error(e); process.exit(1); });
+  } finally {
+    clearInterval(keepAlive);
+  }
+})().catch(e => { clearInterval(keepAlive); console.error(e); process.exit(1); });
