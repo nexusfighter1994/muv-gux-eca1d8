@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
-const { install } = require('./vf-job-work-turbo.cjs');
+const { install, installDepCleanOnly, findDependantSignalsSymbol } = require('./vf-job-work-turbo.cjs');
 
 let passed = 0;
 function test(name, fn) {
@@ -20,7 +20,7 @@ test('o1-dedup-remove-and-abort-dispatch', () => {
   const obj3 = { handleEvent() { calls.push('obj3'); } };
 
   c.signal.addEventListener('abort', fn1, { once: true });
-  c.signal.addEventListener('abort', fn1, { once: true }); // duplicate must dedup
+  c.signal.addEventListener('abort', fn1, { once: true });
   c.signal.addEventListener('abort', fn2, { once: true });
   c.signal.addEventListener('abort', obj3, { once: true });
   c.signal.removeEventListener('abort', fn2);
@@ -52,7 +52,7 @@ test('pre-existing-listeners-still-fire-and-remove-cleanly', () => {
 
   const postAdd = () => fired.push('postAdd');
   c.signal.addEventListener('abort', postAdd, { once: true });
-  c.signal.removeEventListener('abort', preDrop); // must fallback to native remove!
+  c.signal.removeEventListener('abort', preDrop);
 
   assert.equal(h.stats.removesFallback, 1);
   c.abort();
@@ -87,7 +87,7 @@ test('opts-signal-passthrough-works', () => {
   let called = 0;
   c.signal.addEventListener('abort', () => { called++; }, { signal: rm.signal });
   assert.equal(h.stats.addsPassThrough, 1);
-  rm.abort(); // removes listener via opts.signal
+  rm.abort();
   c.abort();
   assert.equal(called, 0);
   h.uninstall();
@@ -108,7 +108,50 @@ test('uninstall-restores-native-and-preserves-active-listeners', () => {
   assert.deepEqual(fired, ['kept']);
 });
 
-test('scale-25000-listeners-under-100ms', () => {
+test('dependant-signals-cleanup-coalescing-and-abort-cascade', () => {
+  let clock = 10000;
+  const c = new AbortController();
+  const cOther = new AbortController();
+  const composed1 = AbortSignal.any([c.signal, cOther.signal]);
+  const composed2 = AbortSignal.any([c.signal, cOther.signal]);
+  const jobs = new Map([['j1', { controller: c, tasks: new Map() }]]);
+
+  const h = installDepCleanOnly({ jobWork: { jobs }, depCleanCoalesceMs: 250, now: () => clock, scanIntervalMs: 0, publishGlobal: false });
+  const sym = findDependantSignalsSymbol(c.signal);
+  assert.ok(sym, 'kDependantSignals symbol must exist in Node 22');
+  assert.equal(h.stats.depSetsWrapped, 1);
+
+  const depSet = c.signal[sym];
+  let scanVisits = 0;
+  // Simulate 200 FinalizationRegistry cleanup bursts within the same 1ms
+  for (let i = 0; i < 200; i++) {
+    depSet.forEach(() => { scanVisits++; });
+  }
+  assert.equal(h.stats.depCleanExecuted, 1);
+  assert.equal(h.stats.depCleanCoalesced, 199);
+  assert.equal(scanVisits, depSet.size); // scanned ONCE, not 200x!
+
+  // After 250ms window passes, next cleanup executes normally
+  clock += 300;
+  depSet.forEach(() => { scanVisits++; });
+  assert.equal(h.stats.depCleanExecuted, 2);
+
+  // Immediately aborting (0ms after cleanup!) MUST STILL pass through and abort ALL composed signals!
+  let c1Aborted = false, c2Aborted = false;
+  composed1.addEventListener('abort', () => { c1Aborted = true; });
+  composed2.addEventListener('abort', () => { c2Aborted = true; });
+  c.abort('cancel-now');
+  assert.equal(c1Aborted, true);
+  assert.equal(c2Aborted, true);
+  assert.equal(composed1.reason, 'cancel-now');
+  assert.equal(h.stats.depAbortPassThrough, 1);
+
+  assert.equal(h.uninstall(), true);
+  assert.equal(Object.prototype.hasOwnProperty.call(depSet, 'forEach'), false);
+  assert.equal(h.uninstall(), false);
+});
+
+test('scale-25000-listeners-under-200ms', () => {
   const c = new AbortController();
   const jobs = new Map([['huge', { controller: c, tasks: new Map() }]]);
   const h = install({ jobWork: { jobs }, publishGlobal: false });
