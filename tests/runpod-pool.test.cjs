@@ -42,6 +42,24 @@ test('kt wrapper forces ready only for a real NVENC gpu profile', async () => {
   assert.strictEqual((await kt2('https://abc-8000.proxy.runpod.net/v1/health', {})).data.ffmpeg.gpu.ready, false);
 });
 
+test('kt wrapper never forces ready when the image reports nvenc_error (honest self-test, 2026-12-02)', async () => {
+  const stats = { forcedReady: 0 };
+  const health = { data: { ffmpeg: { gpu: { profile: 'gpu', h264_nvenc: true, gpu_name: 'NVIDIA GeForce RTX 3090', ready: false,
+    nvenc_error: '[h264_nvenc @ 0x1] OpenEncodeSessionEx failed: unsupported device (2): (no details)' } } } };
+  const kt = P.wrapKt(async () => JSON.parse(JSON.stringify(health)), () => P.DEFAULTS, stats);
+  const r = await kt('https://em8oc3zp6bmwso-8000.proxy.runpod.net/v1/health', {});
+  assert.strictEqual(r.data.ffmpeg.gpu.ready, false);
+  assert.strictEqual(stats.forcedReady, 0);
+  assert.strictEqual(stats.refusedReady, 1);
+  assert.strictEqual(stats.nvencRefused[0].pod, 'em8oc3zp6bmwso');
+  assert.match(stats.nvencRefused[0].error, /OpenEncodeSessionEx failed/);
+  // ready=true with nvenc_error null passes untouched
+  const ok = P.wrapKt(async () => ({ data: { ffmpeg: { gpu: { profile: 'gpu', h264_nvenc: true, gpu_name: 'X', ready: true, nvenc_error: null } } } }), () => P.DEFAULTS, stats);
+  assert.strictEqual((await ok('https://abc-8000.proxy.runpod.net/v1/health', {})).data.ffmpeg.gpu.ready, true);
+  assert.strictEqual(stats.refusedReady, 1);
+  assert.match(P.DEFAULTS.imageTag, /:2026\.11\.27$/);
+});
+
 test('gpu list filtered by min VRAM', async () => {
   const gl = P.wrapGpuList(async () => [{ memoryInGb: 8 }, { memoryInGb: 16 }, { memoryInGb: 24 }], () => ({ ...P.DEFAULTS, gpuPick: 'cheapest' }));
   assert.deepStrictEqual((await gl()).map(x => x.memoryInGb), [16, 24]);

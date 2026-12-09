@@ -36,11 +36,19 @@ function readConfig(file = FILE, readFile = fs.readFileSync) {
   return cfg;
 }
 
+// cjk-words-v1 (2026-11-29): Japanese/Chinese/Korean scripts have few or no spaces, so whitespace words made
+// 33-35k-char scripts (~1000 segments) count as ~240 words = "short" and bypass the cap. Count CJK characters / 2.5
+// as words (same rule as vf-queue-spread.py) plus the remaining whitespace words.
+const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff66-\uff9f]/g;
 function scriptWords(payloadJson) {
   try {
     const p = JSON.parse(payloadJson || '{}');
     const s = typeof p.customScript === 'string' ? p.customScript : '';
-    return s ? s.split(/\s+/).filter(Boolean).length : 0;
+    if (!s) return 0;
+    const cjk = (s.match(CJK_RE) || []).length;
+    if (cjk === 0) return s.split(/\s+/).filter(Boolean).length;
+    const rest = s.replace(CJK_RE, ' ').split(/\s+/).filter(w => /[\p{L}\p{N}]/u.test(w)).length;
+    return rest + Math.ceil(cjk / 2.5);
   } catch { return 0; }
 }
 

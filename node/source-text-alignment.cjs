@@ -12,10 +12,10 @@ async function isolatedDiff(source, target, { signal, checkAbort, timeoutMs, max
   let worker;
   try {
     worker = new Worker(__filename, { workerData: { kind: 'source-text-diff', source, target,
-      options: { timeout: Math.min(15000, Math.max(1, timeoutMs)), maxEditLength: Math.min(8000, Math.max(0, maxEditLength)) } },
-      resourceLimits: { maxOldGenerationSizeMb: 128, stackSizeMb: 4 } });
+      options: { timeout: Math.min(60000, Math.max(1, timeoutMs)), maxEditLength: Math.min(20000, Math.max(0, maxEditLength)) } }, // cjk-budget-v1
+      resourceLimits: { maxOldGenerationSizeMb: 512, stackSizeMb: 4 } });
     return await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(refused('alignment worker deadline exhausted')), Math.min(30000, Math.max(1, timeoutMs)));
+      const timer = setTimeout(() => reject(refused('alignment worker deadline exhausted')), Math.min(90000, Math.max(1, timeoutMs)));
       const poll = setInterval(() => { try { checkAbort?.(); } catch (e) { reject(e); } }, 500);
       const abort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
       signal?.addEventListener('abort', abort, { once: true });
@@ -38,12 +38,29 @@ function graphemes(text, segmenter) {
   return Array.from(segmenter.segment(normalized), x => x.segment);
 }
 
-async function repairSourceTimeline({ aligned, words, scriptChunks, language, durationSeconds,
-  partition, signal, checkAbort, onRepair, timeoutMs = 30000, maxEditLength = 8000 }) {
-  try { partition(aligned, durationSeconds); return aligned; }
+// cjk-always-v1 (2026-11-29): since image 2026.11.27.14 the native validator fits bad boundaries silently instead of
+// throwing, so the repair was never triggered and Japanese videos kept the drifting native alignment. For
+// Japanese/Korean/Chinese the text-anchor repair now always runs. If the native validator did not throw, a refusal
+// keeps the native cuts (no new failure mode); if it threw (old behaviour), a refusal still fails as before.
+const NON_MONOTONIC = 'partitionSourceTimelineCuts: invalid/non-monotonic boundary';
+async function repairSourceTimeline(args) {
+  const { aligned, language, durationSeconds, partition } = args;
+  let nativeThrew = false, nativeAdjusted = 0;
+  try { partition(aligned, durationSeconds, { onAdjusted: d => { nativeAdjusted = Number(d?.adjustedBoundaries) || 1; } }); }
   catch (e) {
-    if (!String(e?.message).startsWith('partitionSourceTimelineCuts: invalid/non-monotonic boundary before chunk ')) return aligned;
+    if (!String(e?.message).startsWith(NON_MONOTONIC)) return aligned;
+    nativeThrew = true;
   }
+  if (!LOCALES[language]) return aligned;
+  try { return await repairWithTextAnchors(args); }
+  catch (e) {
+    if (nativeThrew || !String(e?.message).startsWith('Source text alignment repair refused: ')) throw e;
+    console.warn(`[vf-source-align] native alignment kept (${e.message}); native adjusted boundaries: ${nativeAdjusted}`);
+    return aligned;
+  }
+}
+async function repairWithTextAnchors({ aligned, words, scriptChunks, language, durationSeconds,
+  partition, signal, checkAbort, onRepair, timeoutMs = 90000, maxEditLength = 20000 }) {
   const locale = LOCALES[language];
   if (!locale) return aligned;
   checkAbort?.();
@@ -61,7 +78,7 @@ async function repairSourceTimeline({ aligned, words, scriptChunks, language, du
   }
   let lastStart = -Infinity;
   words.forEach((w, i) => {
-    if (!Number.isFinite(w.start) || !Number.isFinite(w.end) || w.start < 0 || w.end <= w.start ||
+    if (!Number.isFinite(w.start) || !Number.isFinite(w.end) || w.start < 0 || w.end < w.start || // cjk-tolerant-v1: start == end allowed
         w.start < lastStart || w.end > durationSeconds + .1) throw refused('invalid transcript timestamp');
     lastStart = w.start;
     const chars = graphemes(w.text, segmenter);
@@ -100,9 +117,10 @@ async function repairSourceTimeline({ aligned, words, scriptChunks, language, du
       if (edit.removed) removed += edit.count;
       else added += edit.count;
     }
-    // Interpolate only short substitutions bounded by actual text matches, never the entire audio.
+    // Interpolate only substitutions bounded by actual text matches, never the entire audio. 29.11.: limit 64 -> 400
+    // graphemes, because the TTS sometimes skips whole sentences (db3aa71f: 185 and 125 script graphemes not spoken).
     while (boundary < scriptStarts.length && scriptStarts[boundary] < s + removed) {
-      if (Math.max(removed, added) > 64 || s === 0 || s + removed === source.length)
+      if (Math.max(removed, added) > 400 || s === 0 || s + removed === source.length)
         throw refused('unanchored chunk boundary');
       offsets.set(boundary, t + Math.floor((scriptStarts[boundary] - s) * added / removed)); boundary++;
     }
@@ -118,8 +136,11 @@ async function repairSourceTimeline({ aligned, words, scriptChunks, language, du
     return { ...cut, start_time: i === 0 ? 0 : round(Math.max(0, words[starts[i]].start - .03)),
       end_time: round(words[endWord].end + (i + 1 < starts.length ? .02 : 0)) };
   });
-  // The unmodified native validator remains the authority for source coverage and positive cuts.
-  partition(repaired, durationSeconds);
+  // The unmodified native validator remains the authority for source coverage and positive cuts. The newer validator
+  // reports problems through onAdjusted instead of throwing; treat that as a refusal too.
+  let adjusted = 0;
+  partition(repaired, durationSeconds, { onAdjusted: d => { adjusted = Number(d?.adjustedBoundaries) || 1; } });
+  if (adjusted) throw refused('repaired cuts needed native adjustment');
   signal?.throwIfAborted();
   checkAbort?.();
   onRepair?.({ algorithm: 'bounded_grapheme_diff', chunks: repaired.length,

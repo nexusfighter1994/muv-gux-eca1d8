@@ -24,9 +24,13 @@ import { createThumbnailOpenluxHooks as _createThumbnailOpenluxHooks } from './t
 import thumbnailSubjectIdentity from './thumbnail-subject-identity.cjs';
 import longAssembly from './long-assembly.cjs';
 import finalHash from './final-hash.cjs';
+import hashBufferReuse from './hash-buffer-reuse.cjs';
 import renderMemoryFairness from './render-memory-fairness.cjs';
 import surplusModelKeys from './surplus-model-keys.cjs';
 import schedulerHotpath from './scheduler-hotpath.cjs';
+import stepsParseMemo from './steps-parse-memo.cjs';
+import drainThrottle from './drain-throttle.cjs';
+import keyRegionsFast from './key-regions-fast.cjs';
 import homeRemote from './home-graphics/remote-active.cjs';
 import homeMotionDispatch from './home-motion-dispatch.cjs';
 import homeMotionValidation from './home-motion-validation.cjs';
@@ -34,10 +38,18 @@ import runpodBurst from './runpod/burst-controller.cjs';
 import runpodPool from './runpod-pool.cjs';
 import longVideoCap from './long-video-cap.cjs';
 import authRetry from './auth-retry.cjs';
+import chunkAuthRetry from './chunk-auth-retry.cjs';
+import costThrottle from './cost-recompute-throttle.cjs';
+import pauseMapRelease from './pause-map-release.cjs';
+import sseDataDetector from './sse-data-detector.cjs';
+import abortAnyRelay from './abort-any-relay.cjs';
+import tempRmAsync from './temp-rm-async.cjs';
 import podRescue from './pod-rescue.cjs';
 import oversizeChunk from './oversize-chunk.cjs';
 import podOverflow from './pod-overflow.cjs';
 import thumbnailGuard from './thumbnail-guard.cjs';
+import thumbnailDirections from './thumbnail-directions.cjs';
+import sttGlitchRetry from './stt-glitch-retry.cjs';
 
 // 2026-11-18: short videos starved behind long ones hit the stock chunkRender step deadline (max(2 h, 15 min per
 // chunk), computed once at step start) and failed ("21 chunk(s) did not settle within 405 min ... queued behind
@@ -46,12 +58,21 @@ import thumbnailGuard from './thumbnail-guard.cjs';
 if (process.env.VIDFORGE_CHUNK_RENDER_TIMEOUT_MS == null || String(process.env.VIDFORGE_CHUNK_RENDER_TIMEOUT_MS).trim() === '') {
   process.env.VIDFORGE_CHUNK_RENDER_TIMEOUT_MS = String(96 * 3600e3);
 }
+// 02.12.2026 (owner: "Broll image spinnt auch wieder fixe es zuerst"): image searches waited ~17 min in the search queue during
+// one big video's search wave and then hit the stock 20-min search deadline (VIDFORGE_SEARCH_POLL_TIMEOUT_MS default), so the
+// segments got AI stills instead of web images. 60 min gives the queue time to drain; search workers stay at the owner's 20.
+if (process.env.VIDFORGE_IMAGE_SEARCH_DEADLINE_MS == null || String(process.env.VIDFORGE_IMAGE_SEARCH_DEADLINE_MS).trim() === '') {
+  process.env.VIDFORGE_IMAGE_SEARCH_DEADLINE_MS = String(60 * 60e3);
+}
 import jobPriority from './job-priority.cjs';
 import fflowResubmit from './fflow-resubmit.cjs';
 import fflowSubmitDeadline from './fflow-submit-deadline.cjs';
 import brollReuse from './broll-reuse.cjs';
 import spawnProxy from './spawn-proxy.cjs';
 import procScan from './proc-scan-cache.cjs';
+import segmentFallbacks from './segment-fallbacks.cjs';
+import noCardGuard from './no-card-guard.cjs';
+import queueActions from './queue-actions.cjs';
 import frameshiftRoute from './home-graphics/motion-offload/frameshift-route.cjs';
 import sourceTextAlignment from './source-text-alignment.cjs';
 import { getMotionConfiguration } from './home-graphics/motion-offload/binding.mjs';
@@ -94,7 +115,27 @@ export function validateLongCopy(paths, target, options) {
   return modEnabled('streamCompat') ? longAssembly.createLongAssembly({ probe: options.probe }).validate(paths, target, options) : false;
 }
 export function createFinalHasher(original, options) {
-  return modEnabled('streamCompat') ? finalHash.createFinalHasher(original, options) : original;
+  if (!modEnabled('streamCompat')) return original;
+  const cooperative = finalHash.createFinalHasher(original, options);
+  // hash-buffer-reuse.cjs (2026-11-30): the same hashes without a new 1 MB Buffer per block. The cooperative
+  // hasher reads through an fs.ReadStream, which allocates a fresh Buffer per read: 12 MB per second of 1 MB
+  // Buffers, the main reason V8 started a full garbage collection of the API every ~9 s.
+  // Off: /data/runtime/vf-hash-buffer-reuse.json {"enabled": false} (read at start), at run time
+  // globalThis.__vfHashReuse.state.enabled = false. Any failure here keeps the cooperative hasher.
+  try {
+    if (options && options.onlyFinalFiles) return cooperative;
+    const state = { enabled: true };
+    try {
+      const knob = JSON.parse(fs.readFileSync('/data/runtime/vf-hash-buffer-reuse.json', 'utf8'));
+      if (knob && knob.enabled === false) state.enabled = false;
+    } catch { /* no knob file: on */ }
+    const reusing = hashBufferReuse.createReusingHasher(cooperative, { enabled: () => state.enabled });
+    globalThis.__vfHashReuse = { stats: reusing.stats, version: hashBufferReuse.VERSION, state };
+    return reusing;
+  } catch (error) {
+    console.warn('[vf-custom] hash-buffer-reuse not installed: ' + (error && error.message));
+    return cooperative;
+  }
 }
 export function wrapMapAdmissionCheck(original, ...args) { return modEnabled('mapAdmission') ? _wrapMapAdmissionCheck(original, ...args) : original; }
 export function wrapMapWaiterChoice(original, ...args) { return modEnabled('mapAdmission') ? _wrapMapWaiterChoice(original, ...args) : original; }
@@ -248,8 +289,72 @@ export function createThumbnailGuardHooks(native = {}) {
 // the whole chunkRender step has ended. Any failure here keeps the native dispatcher.
 export function wrapDispatchAuthRetry(original, native = {}) {
   if (typeof original !== 'function' || original.__vfAuthRetry) return original;
-  const wrapped = authRetry.wrapDispatch(original, { isAborted: typeof native.isAborted === 'function' ? native.isAborted : undefined });
+  const isAborted = typeof native.isAborted === 'function' ? native.isAborted : undefined;
+  const wrapped = authRetry.wrapDispatch(original, { isAborted });
   globalThis.__vfAuthRetry = { stats: wrapped.stats, version: authRetry.VERSION };
+  // No text cards (no-card-guard.cjs, 2026-11-30): outside the authorization retry, so every round of the
+  // chain goes through it. When nothing is found in any round the video is paused with the app's own
+  // pause action (queue-actions.cjs). Any failure here keeps the dispatcher as it was.
+  try {
+    const guarded = noCardGuard.wrapDispatch(wrapped, { isAborted, pauseJob: jobId => queueActions.pauseJob(jobId) });
+    globalThis.__vfNoCard = { stats: guarded.stats, version: noCardGuard.VERSION };
+    report('noCardGuard', true);
+    return guarded;
+  } catch (error) {
+    report('noCardGuard', false, String(error?.message || error));
+    return wrapped;
+  }
+}
+
+// Render-authorization retry for whole chunks (chunk-auth-retry-install.py, 2026-11-30): a chunk whose segments
+// are done waits and runs its remaining steps again when the app's render authorization is temporarily
+// unavailable, instead of being rejected and failing the video when the chunkRender step ends. Nothing about the
+// authorization is touched. Any failure here keeps the native chunk worker.
+export function wrapChunkAuthRetry(original, native = {}) {
+  if (typeof original !== 'function' || original.__vfChunkAuthRetry) return original;
+  const patient = typeof native.patient === 'function' ? native.patient : null;
+  const wrapped = chunkAuthRetry.wrapChunk(original, { patient });
+  globalThis.__vfChunkAuthRetry = { stats: wrapped.stats, version: chunkAuthRetry.VERSION };
+  return wrapped;
+}
+
+// Cost summary throttle (cost-summary-throttle-install.py, 2026-11-30): the app rebuilds a video's whole cost
+// summary after every usage row, which held the API main thread for minutes on a video with a long history.
+// The summary is rebuilt at most once per 15 s per video (plus once when a window ends); the finishing step of
+// a video still gets a fresh one. Any failure here keeps the native functions.
+export function wrapCostSummary(original) {
+  if (typeof original !== 'function' || original.__vfCostThrottle) return original;
+  const instance = costThrottle.create(original);
+  globalThis.__vfCostThrottle = { stats: instance.stats, version: costThrottle.VERSION, finishing: instance.finishing,
+    pending: instance.pending, size: instance.size };
+  return instance.summary;
+}
+
+export function wrapCostFinishing(original) {
+  const instance = globalThis.__vfCostThrottle;
+  if (typeof original !== 'function' || original.__vfCostFinishing || !instance || typeof instance.finishing !== 'function') return original;
+  return instance.finishing(original);
+}
+
+// Pause map release (pause-map-release-install.py, 2026-11-30): the app's pause action sweeps a video's waiting
+// lane requests but not its waiting 3D map renders, which wait in a serial queue of their own; a video could stay
+// in "pausing" for hours (db3aa71f: 114 min), not resumable and holding a video slot. The waiting maps are
+// handed back with the app's own function. Any failure here keeps the native pause action.
+export function wrapPauseMapRelease(original, native = {}) {
+  if (typeof original !== 'function' || original.__vfPauseMapRelease || typeof native.release !== 'function') return original;
+  const wrapped = pauseMapRelease.wrapPause(original, { release: native.release });
+  globalThis.__vfPauseMapRelease = { stats: wrapped.stats, version: pauseMapRelease.VERSION };
+  return wrapped;
+}
+
+// Allocation-free data check for LLM streams (sse-data-detector-install.py, 2026-11-30): the app's check ran on
+// every chunk of every LLM answer and created a string per character (44 % of 157 MB of new memory per second;
+// the API spent a quarter of its time in garbage collection). Same state machine on character codes. Any
+// failure here keeps the native function.
+export function wrapSseDataDetector(original) {
+  if (typeof original !== 'function' || original.__vfSseDataDetector) return original;
+  const wrapped = sseDataDetector.wrapFactory(original);
+  globalThis.__vfSseDataDetector = { stats: wrapped.stats, version: sseDataDetector.VERSION };
   return wrapped;
 }
 
@@ -567,19 +672,12 @@ export function installEngineRetry(clients) {
   tick();
 }
 
-// ---- Segment fallbacks: a failed custom animation becomes a b-roll image before anything else ----
-// Stock (2026.10.08): custom_animation -> infographic_2d -> safe_visual. safe_visual must stay the last resort.
-const FALLBACK_FIRST = { custom_animation: ['b_roll_image'] };
-export function patchFallbacks(map) {
-  if (!map || typeof map !== 'object') return null;
-  const next = { ...map };
-  for (const [type, first] of Object.entries(FALLBACK_FIRST)) {
-    const chain = Array.isArray(map[type]) ? [...map[type]] : null;
-    if (!chain) continue;
-    const head = first.filter(t => t !== type && !chain.includes(t));
-    next[type] = Object.freeze([...head, ...chain]);
-  }
-  return Object.freeze(next);
+// ---- Segment fallbacks ----
+// Stock (2026.10.08): custom_animation -> infographic_2d -> safe_visual. The rules are in
+// segment-fallbacks.cjs: a failed custom animation becomes a b-roll image first, and since 2026-11-30 a
+// b-roll video clip is tried right before safe_visual (the text card), which stays the very last resort.
+export function patchFallbacks(map, options = segmentFallbacks.readKnob()) {
+  return segmentFallbacks.patchFallbacks(map, options);
 }
 // The map is created by a lazy module initializer, so it is replaced as soon as it exists.
 const patchedMaps = new WeakSet();
@@ -1031,4 +1129,92 @@ export function installCustom({ app, db, requireOwner, runtimePath }) {
   // Page shell is public HTML (no data); every API it calls is owner-only.
   app.get(['/custom', '/settings/custom'], (_req, res) => res.type('html').send(customPage(vidforgeStyles())));
   report('customPage', true);
+}
+
+// Relays for AbortSignal.any() on long-lived source signals (abort-any-relay.cjs, 2026-11-30). Node 22.23.5 leaves
+// about 177 bytes per any() call on a source signal until that source dies, and walks all dependants of a source for
+// every collected composite. With job signals that live for hours this grew the heap by the hour and made every full
+// garbage collection slower (API stalls). Installed once at load, before the app runs.
+// Off: /data/runtime/vf-abort-any-relay.json {"enabled": false} (read at start), at run time
+// globalThis.__vfAnyRelay.uninstall(). Any failure here leaves Node's own function in place.
+try {
+  let relayEnabled = true;
+  try {
+    const knob = JSON.parse(fs.readFileSync('/data/runtime/vf-abort-any-relay.json', 'utf8'));
+    if (knob && knob.enabled === false) relayEnabled = false;
+  } catch { /* no knob file: on */ }
+  if (relayEnabled && !globalThis.__vfAnyRelay) globalThis.__vfAnyRelay = abortAnyRelay.install({});
+} catch (error) {
+  console.warn('[vf-custom] abort-any-relay not installed: ' + (error && error.message));
+}
+
+// Background delete of the b-roll analysis folders (temp-rm-async.cjs, 2026-11-30). The app removes
+// /data/tmp/vidforge-video-search/analyze-<uuid> with fs.rmSync on its main thread; on the busy disk that blocked
+// the API for up to seconds per folder. The folder is renamed (its path is free at once) and deleted in the
+// background. Off: /data/runtime/vf-temp-rm-async.json {"enabled": false} (read at start), at run time
+// globalThis.__vfTempRmAsync.uninstall(). Any failure here leaves Node's own rmSync in place.
+try {
+  let tempRmEnabled = true;
+  try {
+    const knob = JSON.parse(fs.readFileSync('/data/runtime/vf-temp-rm-async.json', 'utf8'));
+    if (knob && knob.enabled === false) tempRmEnabled = false;
+  } catch { /* no knob file: on */ }
+  if (tempRmEnabled && !globalThis.__vfTempRmAsync) globalThis.__vfTempRmAsync = tempRmAsync.install({});
+} catch (error) {
+  console.warn('[vf-custom] temp-rm-async not installed: ' + (error && error.message));
+}
+
+// Steps-JSON parse memo (steps-memo-install.py, 2026-12-02): every progress update of a video parsed the whole
+// pipeline_jobs.steps_json (390-955 KB) only to read each step's status; 36 % of the API main thread plus GC while
+// videos planned their chunks (site unreachable). The progress builder's parser now returns a slim
+// {step: {status}} object cached per distinct text. Kill switch: /data/runtime/vf-steps-memo.json {"enabled": false}.
+export function wrapStepsParse(original) {
+  if (typeof original !== 'function' || original.__vfStepsMemo) return original;
+  const wrapped = stepsParseMemo.wrapStepsParse(original);
+  globalThis.__vfStepsMemo = { stats: wrapped.stats, state: wrapped.state, size: wrapped.size, version: stepsParseMemo.VERSION };
+  return wrapped;
+}
+
+// Drain throttle (drain-throttle-install.py, 2026-12-02): the scheduler drained a lane after every finished
+// operation; with ~3,850 ffmpeg waiters that was 19 % of the API main thread and the website stopped answering.
+// Lanes with >= 1000 waiters now drain at most once per second; a skipped drain schedules one redrain.
+// Kill switch: /data/runtime/vf-drain-throttle.json {"enabled": false}.
+export function wrapDrainThrottle(original, opts) {
+  if (typeof original !== 'function' || original.__vfDrainThrottle) return original;
+  const wrapped = drainThrottle.wrapDrain(original, opts || {});
+  globalThis.__vfDrainThrottle = { cfg: wrapped.cfg, stats: wrapped.stats, state: wrapped.state, lanes: wrapped.lanes, version: drainThrottle.VERSION };
+  return wrapped;
+}
+
+// Key-region scan speed-up (key-regions-install.py, 2026-12-02): the enclosed-key-region scan after Replicate background
+// removal ran 3x per transparent asset on the API main thread (0.1-2.3 s each, 38 % of the thread). Bit-identical
+// results, ~3.4x faster, duplicate call skipped. Stats: globalThis.__vfKeyRegionsFast.stats
+export function wrapKeyRegions(original, opts) {
+  if (typeof original !== 'function' || original.__vfKeyRegionsFast) return original;
+  const wrapped = keyRegionsFast.createFastKeyRegions({ original, CKa: opts && opts.CKa, consts: opts && opts.consts });
+  globalThis.__vfKeyRegionsFast = { version: keyRegionsFast.VERSION, stats: wrapped.stats };
+  return wrapped;
+}
+
+// Thumbnail directions (thumbnail-directions-install.py, 2026-12-04): the queue payload field `thumbnailDirections`
+// (form field ui/vf-thumb-directions.js) makes package 1 of the thumbnail writer follow the owner's directions; the
+// reference thumbnail and the picture idea stay, and that thumbnail stays number 1 after the ranking.
+// Knob /data/runtime/vf-thumbnail-directions.json {enabled, pinFirst, maxChars, role}.
+export function wrapThumbnailDirections(original, native = {}) {
+  if (typeof original !== 'function' || original.__vfThumbDirections) return original;
+  const stats = globalThis.__vfThumbDirections?.stats || thumbnailDirections.newStats();
+  const wrapped = thumbnailDirections.wrapSetGenerator(original, { ...native, stats });
+  globalThis.__vfThumbDirections = { stats, version: thumbnailDirections.VERSION };
+  return wrapped;
+}
+
+// STT single-letter glitch retry (stt-glitch-retry-install.py, 2026-12-05): a voiceover clip whose transcript came back
+// as single letters is transcribed once more with the next STT provider (skipAi33pro); the new transcript is used only
+// when it is clean. Knob /data/runtime/vf-stt-glitch-retry.json {enabled, windowSec, minEntries, minSingleShare}.
+export function wrapSttGlitchRetry(original, native = {}) {
+  if (typeof original !== 'function' || original.__vfSttGlitchRetry) return original;
+  const stats = globalThis.__vfSttGlitchRetry?.stats || sttGlitchRetry.newStats();
+  const wrapped = sttGlitchRetry.wrapClipTranscribe(original, { ...native, stats });
+  globalThis.__vfSttGlitchRetry = { stats, version: sttGlitchRetry.VERSION };
+  return wrapped;
 }

@@ -25,8 +25,8 @@ const http = require('node:http');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 
-const DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB
-const DEFAULT_IN_MEMORY_MAX_BYTES = 32 * 1024 * 1024; // 32 MiB
+const DEFAULT_CHUNK_BYTES = 512 * 1024; // 512 KiB single reused buffer (zero ArrayBuffer churn per upload)
+const DEFAULT_IN_MEMORY_MAX_BYTES = 4 * 1024 * 1024; // 4 MiB (larger files stream via reused 512 KiB buffer)
 const FD_RECOVERY_MIN_BYTES = 1024 * 1024; // 1 MiB
 const VERIFY_SAMPLE_BYTES = 4096;
 
@@ -420,14 +420,44 @@ async function uploadFileOctetStream({
         signal.addEventListener('abort', onAbort, { once: true });
       }
 
-      // Pump file in large chunks (default 8 MiB) with drain backpressure.
+      // Pump file with a SINGLE reused chunk buffer (default 512 KiB) so a 1.1 GB WAV allocates
+      // 0.5 MiB total instead of 1,150 MiB of brand-new ArrayBuffers that trigger V8 flags=40 GC.
+      // Waiting for req.write(payload, cb) guarantees the bytes are flushed to the socket before
+      // reusing buf AND naturally applies kernel backpressure without separate drain races.
+      const writeChunkCommitted = (payload) =>
+        new Promise((resolveWrite, rejectWrite) => {
+          if (aborted || finished || req.destroyed) {
+            return rejectWrite(aborted ? makeAbortError(signal) : new Error('Upload stream destroyed'));
+          }
+          let doneWrite = false;
+          const finishWrite = (err) => {
+            if (doneWrite) return;
+            doneWrite = true;
+            req.off('error', onErr);
+            req.off('close', onClose);
+            if (signal) signal.removeEventListener('abort', onSigAbort);
+            if (err) rejectWrite(err);
+            else resolveWrite();
+          };
+          const onErr = (err) => finishWrite(err);
+          const onClose = () => {
+            if (!doneWrite) finishWrite(aborted ? makeAbortError(signal) : new Error('Upload socket closed'));
+          };
+          const onSigAbort = () => finishWrite(makeAbortError(signal));
+          req.once('error', onErr);
+          req.once('close', onClose);
+          if (signal) signal.addEventListener('abort', onSigAbort, { once: true });
+          req.write(payload, (err) => finishWrite(err || null));
+        });
+
       (async () => {
         try {
+          const bufSize = Math.max(1, Math.min(chunkBytes, fileSize));
+          const buf = Buffer.allocUnsafe(bufSize);
           let offset = 0;
           while (offset < fileSize) {
             if (aborted || finished || req.destroyed) return;
-            const toRead = Math.min(chunkBytes, fileSize - offset);
-            const buf = Buffer.allocUnsafe(toRead);
+            const toRead = Math.min(bufSize, fileSize - offset);
             const { bytesRead } = await fh.read(buf, 0, toRead, offset);
             if (aborted || finished || req.destroyed) return;
             if (!bytesRead) {
@@ -436,11 +466,8 @@ async function uploadFileOctetStream({
               );
             }
             offset += bytesRead;
-            const payload = bytesRead === toRead ? buf : buf.subarray(0, bytesRead);
-            const ok = req.write(payload);
-            if (!ok && offset < fileSize) {
-              await waitForDrain(req, signal);
-            }
+            const payload = bytesRead === buf.length ? buf : buf.subarray(0, bytesRead);
+            await writeChunkCommitted(payload);
           }
           if (!aborted && !finished && !req.destroyed) {
             req.end();
@@ -568,7 +595,7 @@ function install({
 
   let active = true;
   const stats = {
-    version: 'vf-upload-fix-v1',
+    version: 'vf-upload-fix-v1.1',
     installedAt: new Date().toISOString(),
     chunkBytes,
     inMemoryMaxBytes,

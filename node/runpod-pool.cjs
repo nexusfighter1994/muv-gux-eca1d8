@@ -8,7 +8,9 @@
 //     translated to REST v2 (https://api.runpod.io/v2/pods), responses mapped back to the v1 shape.
 //  2. The pod's NVENC self-test encodes a 64x64 frame, below the NVENC minimum on current GPUs ->
 //     health reports ready=false forever. Accept the pod when it reports gpu profile + h264_nvenc + name.
+//     2026-12-02: only for images without an nvenc_error field (that old self-test); newer images test honestly.
 //  3. Image pinned to the tag matching our base; boot deadline 8 -> 25 min (8.6 GB pull).
+//     The pin must follow the API base: 2026.10.21 stayed after the 28.11. base update and let broken hosts in.
 //  4. GPU offers filtered to >= minVramGb (stock picks the cheapest >= 8 GB = 2 slots); more offers tried.
 //  5. Pod env FFLOW_GPU_SLOT_CPU_CAP=false (slot cap = vCPU/2 otherwise), min vCPU kept.
 //  6. acquire(): stock waits for a pod slot without timeout. Now: pod full -> wait only while fewer than
@@ -39,7 +41,11 @@ const V1 = 'https://rest.runpod.io/v1/pods';
 const V2 = 'https://api.runpod.io/v2/pods';
 const DEFAULTS = Object.freeze({
   enabled: true,
-  imageTag: 'afflicted9436/x2tqkmidyo:2026.10.21',
+  // 2026-12-02: was 2026.10.21 (the API base until 28.11.). That image's NVENC self-test encodes 64x64 (fails on
+  // every card) and reports no error text, so forceHealthReady let every host in; 9 RTX 3090 hosts in a row then
+  // failed 100 % of their trims with "Encoder error". 2026.11.27 = the API's own base; its self-test (320x240)
+  // reports ready + nvenc_error honestly and the stock app avoids hosts whose NVENC fails ("cuda_unusable").
+  imageTag: 'afflicted9436/x2tqkmidyo:2026.11.27',
   bootTimeoutMin: 30,  // Secure Cloud needs ~25 min (image pull); below that only Community hosts would ever boot
   // 21.11. 11:11Z: two animation renders on a 12-slot L40 ran past the stock 15-min pod op timeout; the app then
   // switched render off for that pod for good. Owner rule: generous timeouts instead of less parallelism.
@@ -380,10 +386,23 @@ function wrapKt(orig, read, stats) {
       return Promise.resolve(res).then(r => {
         const s = (r && r.data) || r;
         const g = s && s.ffmpeg && s.ffmpeg.gpu;
+        // 2026-12-02: only images WITHOUT an nvenc_error field (the old 64x64 self-test) are forced. Newer images
+        // test at 320x240 and report the ffmpeg error; their ready=false is real (broken NVENC on that host) and
+        // must reach the stock check, which drops the pod and avoids that GPU type for a while.
+        const legacyProbe = g && !Object.prototype.hasOwnProperty.call(g, 'nvenc_error');
         if (g && g.profile === 'gpu' && g.h264_nvenc === true && g.gpu_name && g.ready === false) {
-          g.ready = true;
-          g.vfForcedReady = true;
-          stats.forcedReady++;
+          if (legacyProbe) {
+            g.ready = true;
+            g.vfForcedReady = true;
+            stats.forcedReady++;
+          } else {
+            stats.refusedReady = (stats.refusedReady || 0) + 1;
+            const m = /^https?:\/\/([a-z0-9]+)-/i.exec(url);
+            const seen = stats.nvencRefused || (stats.nvencRefused = []);
+            seen.push({ at: new Date().toISOString(), pod: m ? m[1] : null, gpu: String(g.gpu_name).slice(0, 60),
+              error: String(g.nvenc_error == null ? '' : g.nvenc_error).replace(/\s+/g, ' ').slice(-240) });
+            while (seen.length > 10) seen.shift();
+          }
         }
         return r;
       });
@@ -706,6 +725,18 @@ function wrapAcquire(orig, native, read, stats, now = () => Date.now()) {
         const cfg = read();
         const msg = String((err && err.message) || err);
         const win = record(false);
+        // 2026-12-02: VF logs only fflow's one-line class ("Encoder error ..."); keep the pod's own error detail
+        // (ffmpeg stderr tail) of the last failures so the next broken host can be diagnosed while it still exists.
+        try {
+          const st = err && (err.status || (err.detail && err.detail.status));
+          const e = st && (st.error || (st.data && st.data.error) || (st.result && st.result.error));
+          if (e) {
+            const samples = stats.failureSamples || (stats.failureSamples = []);
+            samples.push({ at: new Date().toISOString(), pod: id, msg: msg.slice(0, 160),
+              detail: JSON.stringify(e).replace(/https?:\/\/\S+?(?=["\s]|$)/g, '<url>').replace(/(token|key|authorization)("?\s*[:=]\s*"?)[^",\s]+/gi, '$1$2<r>').slice(0, 600) });
+            while (samples.length > 8) samples.shift();
+          }
+        } catch { /* evidence only */ }
         if (cfg.enabled && cfg.deterministicErrors && new RegExp(cfg.deterministicErrors, 'i').test(msg)) {
           if (!podLooksBroken(win, cfg)) { stats.deterministicFailures++; return undefined; }
           stats.brokenPodEscalations = (stats.brokenPodEscalations || 0) + 1;

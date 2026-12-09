@@ -212,6 +212,38 @@ test('v6: render live_headroom refusal is admitted only with renderLiveHeadroom 
   const d = gate({ allowed: false, wait: live }, { available: () => 12000, settings: flagOn });
   assert.equal((await d.wrapped(renderReq)).allowed, false);
 });
+test('v11: liveHeadroomLanes extends the live_headroom math to ffmpeg (real 09.12. 07:39Z numbers); floors still hold', async () => {
+  const live = { reasonKey: 'live_headroom', laneKey: 'ffmpeg', predictedSlotMb: 2991, availableMb: 17898, pendingMb: 13747, reserveMb: 2048 };
+  const ffReq = { key: 'ffmpeg', lane: 'ffmpeg', jobId: 'j' };
+  const lanes = () => ({ enabled: true, floorMb: 9216, pendingShare: 0.25, renderLiveHeadroom: true, liveHeadroomLanes: ['render', 'ffmpeg'] });
+  // 17898 - 2991 - 13747 * 0.25 = 11470 >= 9216 -> admitted
+  const a = gate({ allowed: false, wait: live }, { available: () => 17998, settings: lanes });
+  assert.deepEqual(await a.wrapped(ffReq), { allowed: true });
+  assert.deepEqual(a.wrapped.headroomStats().liveOverrides, { ffmpeg: 1 });
+  // real free 13000: 13000 - 2991 - 3437 = 6572 < 9216 -> kept
+  const b = gate({ allowed: false, wait: live }, { available: () => 13000, settings: lanes });
+  assert.equal((await b.wrapped(ffReq)).allowed, false);
+  // below the hard floor nothing starts
+  const c = gate({ allowed: false, wait: live }, { available: () => 8000, settings: () => ({ ...lanes(), hardFloorMb: 8192 }) });
+  assert.equal((await c.wrapped(ffReq)).allowed, false);
+  // a lane not in the list keeps the native refusal
+  const d = gate({ allowed: false, wait: { ...live, laneKey: 'siglip' } }, { available: () => 17998, settings: lanes });
+  assert.equal((await d.wrapped({ key: 'siglip', lane: 'siglip', jobId: 'j' })).allowed, false);
+  // without the list: v10 behaviour (render only)
+  const e = gate({ allowed: false, wait: live }, { available: () => 17998, settings: () => ({ enabled: true, floorMb: 9216, pendingShare: 0.25, renderLiveHeadroom: true }) });
+  assert.equal((await e.wrapped(ffReq)).allowed, false);
+  // render keeps working through the list and its own counter
+  const f = gate({ allowed: false, wait: { ...live, laneKey: 'render' } }, { available: () => 17998, settings: lanes });
+  assert.deepEqual(await f.wrapped({ key: 'frameshift', lane: 'render', jobId: 'j' }), { allowed: true });
+  assert.equal(f.wrapped.headroomStats().renderLiveOverrides, 1);
+});
+test('v11: settings reader takes liveHeadroomLanes only as an array of lane names', () => {
+  const r = raw => createSettingsReader({ read: () => JSON.stringify(raw) })().liveHeadroomLanes;
+  assert.deepEqual(r({ liveHeadroomLanes: ['render', 'ffmpeg'] }), ['render', 'ffmpeg']);
+  assert.equal(r({ liveHeadroomLanes: 'ffmpeg' }), undefined);
+  assert.equal(r({ liveHeadroomLanes: ['ff mpeg;'] }), undefined);
+  assert.equal(r({}), undefined);
+});
 test('v6: settings reader exposes renderLiveHeadroom only when true', () => {
   assert.equal(createSettingsReader({ read: () => JSON.stringify({ renderLiveHeadroom: true }) })().renderLiveHeadroom, true);
   assert.equal(createSettingsReader({ read: () => JSON.stringify({ renderLiveHeadroom: 'yes' }) })().renderLiveHeadroom, false);

@@ -14,7 +14,7 @@ export function wrapHomeScenes(original,d){
     check();
     const budgetMs=Math.min(HOME_SCENE_MAX_MS,Number(r.deadlineTs)-Date.now()-NATIVE_SCENE_RESERVE_MS);
     if(d.enabled()&&budgetMs>=15000){
-      /* 2026-11-28: keep scope.candidate=true so home-scenes obeys candidateCap and never starves video-trim/GTX 980 Ti */ d.stats.attempted++;
+      /* 2026-11-29: reset restored (owner: remove the 28.11. scene-candidate guard); a scene detection frees its candidate slot */ scope.candidate=false;d.stats.attempted++;
       try{
         const result=await d.runCli({...r,jobId:scope.jobId,budgetMs},signal);
         check();

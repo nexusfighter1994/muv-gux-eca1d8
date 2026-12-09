@@ -73,12 +73,22 @@ REQUIRED_HOOKS = (
     "node.leaderboardCache",
     "node.longVideoCap",
     "node.authRetry",
+    "node.chunkAuthRetry",
+    "node.costSummaryThrottle",
+    "node.pauseMapRelease",
+    "node.sseDataDetector",
     "node.podRescue",
     "node.oversizeChunk",
     "node.podOverflow",
     "node.thumbnailGuard",
+    "node.bundleSwitches",
+    "node.bootHotInstalls",
+    "node.thumbnailDirections",
+    "node.sttGlitchRetry",
     "ui.openaiImages",
+    "ui.thumbnailDirections",
     "render.infographicTimeline",
+    "render.infographicEarlyStart",
 )
 OPTIONAL_HOOKS = ("node.bundle",)  # Informational already-patched marker only.
 

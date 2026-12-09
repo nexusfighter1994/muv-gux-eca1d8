@@ -21,6 +21,17 @@ MAX_BODY = 64*1024*1024
 MAX_REPLY = 2*1024*1024
 ROOT = Path(__file__).resolve().parent
 OCR_SLOTS = 4  # warm workers = parallel OCR requests; keep equal to service.OCR_SLOTS (2026-11-15, was 2)
+# vf-custom:ocr-gpu-v1 (2026-12-03): this many warm children run OCR on the GPU (see service.GPU_DML). One only:
+# each holds ~1.1 GB VRAM on a 6 GB card that already carries ~3.5 GB. File GPU_OFF puts all children back on the CPU.
+GPU_CHILDREN = 1
+# vf-custom:ocr-gpu-v2 (2026-12-03, owner "Findest keinen weg fur 2?"): the other children keep detection on the CPU and
+# run recognition on the GPU (--gpu-rec, ~80 MiB VRAM each, ~29 % less CPU per child in the 78-image test).
+GPU_REC_CHILDREN = OCR_SLOTS - GPU_CHILDREN
+GPU_OFF = ROOT/'ocr-gpu-off'
+
+
+def gpu_wanted():
+    return (ROOT.parent.parent/'home-ocr'/'ort-dml'/'onnxruntime').is_dir() and not GPU_OFF.exists()
 
 
 def source_contract():
@@ -239,10 +250,14 @@ def serve(token_file, parent_pid, port=18208, worker_script=None):
     token = token_file.read_text().strip()
     if len(token)<16:raise RuntimeError('Token unavailable')
     script = worker_script or ROOT/'service.py'
-    pool = WorkerPool(lambda:OwnedWorker([sys.executable,'-u',str(script),'--warm-child','--owner-pid',str(os.getpid())]))
+    gpu=gpu_wanted()
+    flags=lambda i:(['--gpu'] if i<GPU_CHILDREN else ['--gpu-rec'] if i<GPU_CHILDREN+GPU_REC_CHILDREN else []) if gpu else []
+    commands=[[sys.executable,'-u',str(script),'--warm-child']+flags(i)+['--owner-pid',str(os.getpid())] for i in range(OCR_SLOTS)]
+    pool = WorkerPool(lambda:OwnedWorker(commands.pop(0)))
     source=source_contract()
     retiring=threading.Event()
-    counters={'completed':0,'failed':0,'active':0}
+    counters={'completed':0,'failed':0,'active':0,'gpuImages':0,'gpuRecImages':0,'cpuImages':0}
+    image_counter={'gpu':'gpuImages','gpu-rec':'gpuRecImages'}
     lock=threading.Lock()
     class Handler(BaseHTTPRequestHandler):
         def setup(self):super().setup();self.connection.settimeout(20)
@@ -266,7 +281,10 @@ def serve(token_file, parent_pid, port=18208, worker_script=None):
             if self.path!='/health':self.reply(404,{});return
             ready=not retiring.is_set() and all(w.proc is not None and w.proc.poll() is None and w.ready for w in pool.workers)
             with lock:value=dict(counters)
-            self.reply(200,dict(ready=bool(ready),contract=CONTRACT,sourceContract=source,capacity=len(pool.workers),**value))
+            on_gpu=lambda mode:sum(1 for w in pool.workers if (w.ready or {}).get('gpu')==mode and getattr(w,'backend',None)!='cpu')
+            self.reply(200,dict(ready=bool(ready),contract=CONTRACT,sourceContract=source,capacity=len(pool.workers),
+                                gpuChildren=GPU_CHILDREN if gpu else 0,gpuActive=on_gpu('full'),
+                                gpuRecChildren=GPU_REC_CHILDREN if gpu else 0,gpuRecActive=on_gpu('rec'),**value))
         def do_POST(self):
             if not self.auth():return
             if self.path!='/ocr':self.reply(404,{});return
@@ -281,9 +299,13 @@ def serve(token_file, parent_pid, port=18208, worker_script=None):
                         if len(raw)!=length:raise ValueError('Incomplete body')
                         validate_body(json.loads(raw))
                         result=worker.run(raw,360,self.disconnected)
+                        backend=result.pop('_backend',None) if isinstance(result,dict) else None
+                        if backend in ('gpu','gpu-rec','cpu'):worker.backend=backend
                         if result.get('model')!='rapidocr' or any(r.get('error') for r in result.get('results',[])):
                             raise RuntimeError('OCR result invalid')
-                        with lock:counters['completed']+=1
+                        with lock:
+                            counters['completed']+=1
+                            counters[image_counter.get(backend,'cpuImages')]+=len(result.get('results',[]))
                         self.reply(200,result)
                     finally:
                         with lock:counters['active']-=1
@@ -294,7 +316,7 @@ def serve(token_file, parent_pid, port=18208, worker_script=None):
     server=ThreadingHTTPServer(('127.0.0.1',port),Handler);server.daemon_threads=True
     def maintain():
         while not pool.closed:
-            try:changed=source_contract()!=source or (ROOT/'warm-disabled').exists()
+            try:changed=source_contract()!=source or (ROOT/'warm-disabled').exists() or gpu_wanted()!=gpu
             except OSError:changed=True
             if changed:
                 retiring.set()

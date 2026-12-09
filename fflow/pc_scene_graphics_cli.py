@@ -17,7 +17,7 @@ GRAPHICS_WAIT_S=45  # 2026-11-28 K-sprint: 15->45s (motionSlots=2, candidateCap=
 HEALTH_TIMEOUT_S=15
 RENDER_RESERVE_S=120
 BUSY_ANSWER_S=20  # a Home lease/slot miss answers 503 within seconds; a slower 503 means the render ran and failed
-SCENE_SLOTS=8  # 2026-11-28 K-sprint: 6->8 (motionSlots=2 leaves Home graphics ~7/14 busy; 6 flock slots caused 91 home_graphics_full/h) | was: 6
+SCENE_SLOTS=10  # 2026-11-29 owner ("Wenn das was bringt von 6-10 dann ja"): 8->10; in candidate waves 121-269 scenes per 10 min found all 8 flock slots taken and ran on the server (51.6 s each) while Home graphics were 7-11/14 busy | was: 8 (K-sprint 28.11.: 6->8)
 TIMING={}
 
 def graphics_full(health):

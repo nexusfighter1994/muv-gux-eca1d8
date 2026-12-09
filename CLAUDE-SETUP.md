@@ -143,7 +143,8 @@ Write them as uid 10001, mode 644, via a temp file plus rename.
 | `pc-home-dispatch-limit.json` | `{"slots": 48}` | Max Home jobs in flight |
 | `vf-home-claim.json` | `{"compositionCap": 10}` | How many Home slots chunk compositions may hold (bound by the home line upload, not CPU) |
 | `vf-siglip-candidate-cap.json` | `{"cap": 3}` | Unconfirmed Home SigLIP candidates (OCR to Home also queues here) |
-| `vf-real-headroom.json` | `{"enabled":true,"floorMb":12288,"recentMs":60000,"pendingShare":0.25,"renderLiveHeadroom":true,"hardFloorMb":8192}` | Admit by real free RAM over the app estimate; below `hardFloorMb` real free RAM nothing new starts |
+| `vf-real-headroom.json` | `{"enabled":true,"floorMb":9216,"recentMs":60000,"pendingShare":0.25,"renderLiveHeadroom":true,"renderFloorMb":8192,"hardFloorMb":8192,"liveHeadroomLanes":["render","ffmpeg"]}` | Admit by real free RAM over the app estimate; below `hardFloorMb` real free RAM nothing new starts. `liveHeadroomLanes` (gate v11): lanes whose native `live_headroom` refusals also get the real-free math. The native check counts 15 s of full learned peaks as pending (13.7 GB in our case) and held ffmpeg at 8-13/18 with 16-18 GB really free; adding `ffmpeg` took it to 15-18/18 and segments/min from ~10 to ~20. Free RAM then runs near `floorMb`; remove `ffmpeg` from the list if it drops below `hardFloorMb` repeatedly |
+| `vf-<leg>.json` (LLM extra legs of `surplus-model-keys.cjs`) | `{"enabled":true,"vision":true,"text":true,"retries":0,"maxConcurrent":N}` | Extra provider legs put in front of the Surplus route (free/cheap DeepSeek V4.1 Flash 1017 sources, CLI-proxy Gemini, paid Surplus keys). Each leg: own key file in `runtime/` (0600, never in git), `enabled`, `vision` (also on vision chains), `text: false` = vision chains only, `maxConcurrent` (in-flight cap, extra calls hand over without a request), `retries`. 429/402/529/"no capacity" hand over at once and skip the leg for a while (retry-after, daily reset, at most 6 h). Order and models: `EXTRA_KEYS` in the module |
 | `vf-small-steps.json` | `{"enabled":true}` | Short pre-render steps get priority |
 | `vf-home-verify.json` | `{"mode":"probe","sample":20,"alwaysMb":4096}` | Check Home results with ffprobe, full decode on a sample |
 | Home PC `ffmpeg/runtime/verify-sample.json` | `{"every": 20}` | The Home worker decodes its own output fully only for 1 job in N (1 = every job, 0 = never) |
@@ -286,6 +287,27 @@ list and private folder path to your setup before the first use.
   A bigger `recoveryRoom` does not help: the recovery lane just fills up to the new level.
 - **Double checking Home results.** A full decode of every Home output cost 32 % of the Home ffmpeg time and
   found nothing in 300 failure records; size, hash and ffprobe checks stay, the full decode is sampled.
+
+### Lessons 2026-12
+
+- **Free LLM sources are small.** Measured free DeepSeek V4.1 Flash 1017 offers: daily caps of ~250 calls,
+  weekly allowances of ~350 calls, 1 request at a time per account, or 4 at once with a 2-min queue. A
+  production run makes ~4,000 calls per hour, so free legs only fill gaps. More than the provider's real
+  concurrency only adds 429s and aborted calls; set `maxConcurrent` to what the provider really runs at once.
+- **Use scarce free slots for the expensive calls.** Vision scoring calls carried about half of the token
+  cost; `text: false` keeps a small free leg on vision chains only.
+- **A paid fallback can cost 10x the main route.** Compare the cost per call before putting a paid leg in
+  front: a deeply discounted marketplace route was ~0.00023 $ per call, a list-price provider ~0.0025 $.
+- **Check quality before adding a model.** Replay real production calls (vision scores against a fixed
+  reference, text answers judged blind) before switching; "free" models were often a little worse and much
+  slower.
+- **A leg that always fails slowly hurts more than a missing leg.** A 503 that only arrives after ~90 s
+  delays every fallback call; switch such a leg off (knob) instead of waiting for it.
+- **A provider outage can leave broken work behind.** A TTS outage left some chunks with too-short audio;
+  speech-to-text then failed with "audio too short" and the video could never finish. The queue retry only
+  accepts failed jobs: cancel the stuck video and queue it again as a new video (reuse + submit).
+- **"Waiting for free memory" is often lane order.** Lanes serve the videos closest to completion first; a
+  very long video can hold most ffmpeg slots for hours. Check lane waiters before touching RAM settings.
 
 ---
 

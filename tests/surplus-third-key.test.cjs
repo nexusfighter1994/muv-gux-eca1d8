@@ -29,7 +29,7 @@ test('a third-key copy of the first Surplus leg goes in front; the rest of the r
   assert.equal(marked[0].surplusKey, 'third');
   assert.equal(marked[0].priceGateBypass, undefined);
   // with the configured-key round of v2: third first, then the old route incl. the configured round
-  const both = M.withConfiguredKeyRound([deep, cli], { hasKey: () => true, hasDs1017: () => false, hasThird: () => true, hasFourth: () => false, hasFifth: () => false, settings: cfg({}) });
+  const both = M.withConfiguredKeyRound([deep, cli], { hasRuncrate: () => false, hasTokenharbor: () => false, hasCphydrogen: () => false, hasCpgemini38: () => false, hasNumesflash: () => false, hasNumesergo: () => false, hasVultr: () => false, hasVultrpaid: () => false, hasCheapllm: () => false, hasOpenference: () => false, hasKey: () => true, hasDs1017: () => false, hasThird: () => true, hasFourth: () => false, hasFifth: () => false, settings: cfg({}) });
   assert.deepEqual(both.map(l => l.surplusKey || '-'), ['third', '-', 'configured', '-']);
 });
 
@@ -100,14 +100,14 @@ test('aborts and pauses pass through at once; a missing key stops after one try'
 
 // v4: fourth key after the 98 % key, per-key knobs
 test('order: third (98 %) then fourth, then the unchanged route', () => {
-  const out = M.withExtraKeyLegs([deep, luna, cli], { has: () => true, settings: cfg({}), pipeline: 'scripts' });
+  const out = M.withExtraKeyLegs([deep, luna, cli], { has: id => id !== 'openference' && id !== 'runcrate' && id !== 'tokenharbor' && id !== 'cphydrogen' && id !== 'cpgemini38' && id !== 'numesflash' && id !== 'numesergo' && id !== 'vultr' && id !== 'vultrpaid' && id !== 'cheapllm', settings: cfg({}), pipeline: 'scripts' });
   assert.deepEqual(out.map(l => l.surplusKey || l.provider), ['third', 'fourth', 'fifth', 'surplus', 'surplus', 'cli-proxy']);
   assert.equal(out[1].model, 'deepseek-v4.1-flash');
   const onlyFourth = M.withExtraKeyLegs([deep, cli], { has: id => id === 'fourth', settings: cfg({}) });
   assert.deepEqual(onlyFourth.map(l => l.surplusKey || l.provider), ['fourth', 'surplus', 'cli-proxy']);
-  const fourthOff = M.withExtraKeyLegs([deep, cli], { has: () => true, settings: id => ({ ...M.EXTRA_DEFAULTS, enabled: id === 'third' }) });
+  const fourthOff = M.withExtraKeyLegs([deep, cli], { has: id => id !== 'openference' && id !== 'runcrate' && id !== 'tokenharbor' && id !== 'cphydrogen' && id !== 'cpgemini38' && id !== 'numesflash' && id !== 'numesergo' && id !== 'vultr' && id !== 'vultrpaid' && id !== 'cheapllm', settings: id => ({ ...M.EXTRA_DEFAULTS, enabled: id === 'third' }) });
   assert.deepEqual(fourthOff.map(l => l.surplusKey || l.provider), ['third', 'surplus', 'cli-proxy']);
-  assert.equal(M.withExtraKeyLegs(out, { has: () => true, settings: cfg({}) }), out, 'never twice');
+  assert.equal(M.withExtraKeyLegs(out, { has: id => id !== 'openference' && id !== 'runcrate' && id !== 'tokenharbor' && id !== 'cphydrogen' && id !== 'cpgemini38' && id !== 'numesflash' && id !== 'numesergo' && id !== 'vultr' && id !== 'vultrpaid' && id !== 'cheapllm', settings: cfg({}) }), out, 'never twice');
 });
 
 test('per-key retries: third 0 (one try), fourth 3 with random waits; each on its own key', async () => {
@@ -126,8 +126,8 @@ test('per-key retries: third 0 (one try), fourth 3 with random waits; each on it
 });
 
 test('v5: fifth key after the fourth, own key, own knob', async () => {
-  assert.deepEqual(M.EXTRA_KEYS.map(k => k.id), ['ds1017', 'third', 'fourth', 'fifth']);
-  const out = M.withConfiguredKeyRound([deep, cli], { hasKey: () => false, hasDs1017: () => false, hasThird: () => false, hasFourth: () => true, hasFifth: () => true, settings: cfg({}) });
+  assert.deepEqual(M.EXTRA_KEYS.map(k => k.id), ['cheapllm', 'vultr', 'runcrate', 'openference', 'vultrpaid', 'ds1017', 'cphydrogen', 'cpgemini38', 'numesflash', 'numesergo', 'third', 'tokenharbor', 'fourth', 'fifth']);
+  const out = M.withConfiguredKeyRound([deep, cli], { hasRuncrate: () => false, hasTokenharbor: () => false, hasCphydrogen: () => false, hasCpgemini38: () => false, hasNumesflash: () => false, hasNumesergo: () => false, hasVultr: () => false, hasVultrpaid: () => false, hasCheapllm: () => false, hasOpenference: () => false, hasKey: () => false, hasDs1017: () => false, hasThird: () => false, hasFourth: () => true, hasFifth: () => true, settings: cfg({}) });
   assert.deepEqual(out.map(l => l.surplusKey || l.provider), ['fourth', 'fifth', 'surplus', 'cli-proxy']);
   const seen = [];
   const req = M.wrapSurplusRequest(async args => { seen.push(args.apiKey); return 'served'; }, { readKey: () => null, readExtra: id => 'inf_' + id + 'key0000000000000000' });
@@ -139,18 +139,18 @@ test('v5: fifth key after the fourth, own key, own knob', async () => {
 
 test('v6: Luna chains start with DeepSeek V4.1 Flash 1017 on its own key; vision chains are untouched', async () => {
   const lunaXhigh = { ...luna, effort: 'xhigh' };
-  const out = M.withExtraKeyLegs([lunaXhigh, cli], { has: () => true, settings: cfg({}) });
+  const out = M.withExtraKeyLegs([lunaXhigh, cli], { has: id => id !== 'openference' && id !== 'runcrate' && id !== 'tokenharbor' && id !== 'cphydrogen' && id !== 'cpgemini38' && id !== 'numesflash' && id !== 'numesergo' && id !== 'vultr' && id !== 'vultrpaid' && id !== 'cheapllm', settings: cfg({}) });
   assert.deepEqual(out.map(l => l.surplusKey || l.provider), ['ds1017', 'third', 'fourth', 'fifth', 'surplus', 'cli-proxy']);
   assert.equal(out[0].model, 'deepseek-v4.1-flash-1017');
   assert.equal(out[0].modelOverridden, true);
   assert.equal(out[0].effort, 'xhigh', 'same effort as the Luna leg');
   assert.equal(out[1].model, 'gpt-5.6-luna', 'the other extra keys stay on Luna');
   assert.equal(out[4], lunaXhigh, 'the old route follows unchanged');
-  const text = M.withExtraKeyLegs([deep, luna, cli], { has: () => true, settings: cfg({}), pipeline: 'scripts' });
+  const text = M.withExtraKeyLegs([deep, luna, cli], { has: id => id !== 'openference' && id !== 'runcrate' && id !== 'tokenharbor' && id !== 'cphydrogen' && id !== 'cpgemini38' && id !== 'numesflash' && id !== 'numesergo' && id !== 'vultr' && id !== 'vultrpaid' && id !== 'cheapllm', settings: cfg({}), pipeline: 'scripts' });
   assert.equal(text.some(l => l.surplusKey === 'ds1017'), false, 'DeepSeek-first text chains get no 1017 leg (v7: vision ones do)');
-  const off = M.withExtraKeyLegs([luna, cli], { has: () => true, settings: id => ({ ...M.EXTRA_DEFAULTS, enabled: id !== 'ds1017' }) });
+  const off = M.withExtraKeyLegs([luna, cli], { has: id => id !== 'openference' && id !== 'runcrate' && id !== 'tokenharbor' && id !== 'cphydrogen' && id !== 'cpgemini38' && id !== 'numesflash' && id !== 'numesergo' && id !== 'vultr' && id !== 'vultrpaid' && id !== 'cheapllm', settings: id => ({ ...M.EXTRA_DEFAULTS, enabled: id !== 'ds1017' }) });
   assert.equal(off[0].surplusKey, 'third', 'knob enabled false switches it off');
-  const noKey = M.withExtraKeyLegs([luna, cli], { has: id => id !== 'ds1017', settings: cfg({}) });
+  const noKey = M.withExtraKeyLegs([luna, cli], { has: id => id !== 'ds1017' && id !== 'openference' && id !== 'runcrate' && id !== 'tokenharbor' && id !== 'cphydrogen' && id !== 'cpgemini38' && id !== 'numesflash' && id !== 'numesergo' && id !== 'vultr' && id !== 'vultrpaid' && id !== 'cheapllm', settings: cfg({}) });
   assert.equal(noKey[0].surplusKey, 'third', 'no key file: no leg');
   // 1 try + 3 retries on its own key, then a neutral hand-over
   const seen = [], waits = [];
@@ -167,7 +167,7 @@ test('v6: Luna chains start with DeepSeek V4.1 Flash 1017 on its own key; vision
 });
 
 test('v7: vision chains (DeepSeek first) also start with 1017 on the 95 % key; text pipelines do not', async () => {
-  const visionKnown = M.withExtraKeyLegs([deep, luna, cli], { has: () => true, settings: cfg({}), pipeline: 'vision' });
+  const visionKnown = M.withExtraKeyLegs([deep, luna, cli], { has: id => id !== 'openference' && id !== 'runcrate' && id !== 'tokenharbor' && id !== 'cphydrogen' && id !== 'cpgemini38' && id !== 'numesflash' && id !== 'numesergo' && id !== 'vultr' && id !== 'vultrpaid' && id !== 'cheapllm', settings: cfg({}), pipeline: 'vision' });
   assert.deepEqual(visionKnown.map(l => l.surplusKey || l.provider), ['ds1017', 'third', 'fourth', 'fifth', 'surplus', 'surplus', 'cli-proxy']);
   assert.equal(visionKnown[0].model, 'deepseek-v4.1-flash-1017');
   assert.equal(visionKnown[0].modelOverridden, true);
@@ -175,14 +175,14 @@ test('v7: vision chains (DeepSeek first) also start with 1017 on the 95 % key; t
   assert.equal(visionKnown[0].surplusVisionOnly, undefined, 'known vision pipeline: no per-request check');
   assert.equal(visionKnown[1].model, 'deepseek-v4.1-flash', 'the 98 % key and the rest of the chain stay as before');
   assert.equal(visionKnown[4], deep);
-  const text = M.withExtraKeyLegs([deep, cli], { has: () => true, settings: cfg({}), pipeline: 'scripts' });
+  const text = M.withExtraKeyLegs([deep, cli], { has: id => id !== 'openference' && id !== 'runcrate' && id !== 'tokenharbor' && id !== 'cphydrogen' && id !== 'cpgemini38' && id !== 'numesflash' && id !== 'numesergo' && id !== 'vultr' && id !== 'vultrpaid' && id !== 'cheapllm', settings: cfg({}), pipeline: 'scripts' });
   assert.equal(text.some(l => l.surplusKey === 'ds1017'), false);
-  const unknown = M.withExtraKeyLegs([deep, cli], { has: () => true, settings: cfg({}) });
+  const unknown = M.withExtraKeyLegs([deep, cli], { has: id => id !== 'openference' && id !== 'runcrate' && id !== 'tokenharbor' && id !== 'cphydrogen' && id !== 'cpgemini38' && id !== 'numesflash' && id !== 'numesergo' && id !== 'vultr' && id !== 'vultrpaid' && id !== 'cheapllm', settings: cfg({}) });
   assert.equal(unknown[0].surplusKey, 'ds1017');
   assert.equal(unknown[0].surplusVisionOnly, true, 'pipeline unknown (pinned routes): checked per request');
-  const lunaUnknown = M.withExtraKeyLegs([luna, cli], { has: () => true, settings: cfg({}) });
+  const lunaUnknown = M.withExtraKeyLegs([luna, cli], { has: id => id !== 'openference' && id !== 'runcrate' && id !== 'tokenharbor' && id !== 'cphydrogen' && id !== 'cpgemini38' && id !== 'numesflash' && id !== 'numesergo' && id !== 'vultr' && id !== 'vultrpaid' && id !== 'cheapllm', settings: cfg({}) });
   assert.equal(lunaUnknown[0].surplusVisionOnly, undefined, 'Luna text chains keep the plain 1017 leg');
-  const configured = M.withConfiguredKeyRound([deep, cli], { hasKey: () => true, hasDs1017: () => true, hasThird: () => true, hasFourth: () => true, hasFifth: () => true, settings: cfg({}), pipeline: 'vision' });
+  const configured = M.withConfiguredKeyRound([deep, cli], { hasRuncrate: () => false, hasTokenharbor: () => false, hasCphydrogen: () => false, hasCpgemini38: () => false, hasNumesflash: () => false, hasNumesergo: () => false, hasVultr: () => false, hasVultrpaid: () => false, hasCheapllm: () => false, hasOpenference: () => false, hasKey: () => true, hasDs1017: () => true, hasThird: () => true, hasFourth: () => true, hasFifth: () => true, settings: cfg({}), pipeline: 'vision' });
   assert.deepEqual(configured.map(l => (l.surplusKey || l.provider) + ':' + l.model),
     ['ds1017:deepseek-v4.1-flash-1017', 'third:deepseek-v4.1-flash', 'fourth:deepseek-v4.1-flash', 'fifth:deepseek-v4.1-flash',
       'surplus:deepseek-v4.1-flash', 'configured:deepseek-v4.1-flash', 'cli-proxy:gpt-6.1-sol']);
@@ -220,15 +220,15 @@ test('v7: vision chains (DeepSeek first) also start with 1017 on the 95 % key; t
 test('v10: knob vision:false drops the 1017 leg from vision chains only; Luna text chains keep it', () => {
   const per = over => id => ({ ...M.THIRD_DEFAULTS, ...(id === 'ds1017' ? over : {}) });
   const off = per({ vision: false });
-  const vision = M.withExtraKeyLegs([deep, luna, cli], { has: () => true, settings: off, pipeline: 'vision' });
+  const vision = M.withExtraKeyLegs([deep, luna, cli], { has: id => id !== 'openference' && id !== 'runcrate' && id !== 'tokenharbor' && id !== 'cphydrogen' && id !== 'cpgemini38' && id !== 'numesflash' && id !== 'numesergo' && id !== 'vultr' && id !== 'vultrpaid' && id !== 'cheapllm', settings: off, pipeline: 'vision' });
   assert.deepEqual(vision.map(l => l.surplusKey || l.provider), ['third', 'fourth', 'fifth', 'surplus', 'surplus', 'cli-proxy']);
   assert.equal(vision[0].model, 'deepseek-v4.1-flash');
-  const unknown = M.withExtraKeyLegs([deep, cli], { has: () => true, settings: off });
+  const unknown = M.withExtraKeyLegs([deep, cli], { has: id => id !== 'openference' && id !== 'runcrate' && id !== 'tokenharbor' && id !== 'cphydrogen' && id !== 'cpgemini38' && id !== 'numesflash' && id !== 'numesergo' && id !== 'vultr' && id !== 'vultrpaid' && id !== 'cheapllm', settings: off });
   assert.equal(unknown.some(l => l.surplusKey === 'ds1017'), false, 'pipeline unknown: no vision-only 1017 leg either');
-  const text = M.withExtraKeyLegs([luna, cli], { has: () => true, settings: off });
+  const text = M.withExtraKeyLegs([luna, cli], { has: id => id !== 'openference' && id !== 'runcrate' && id !== 'tokenharbor' && id !== 'cphydrogen' && id !== 'cpgemini38' && id !== 'numesflash' && id !== 'numesergo' && id !== 'vultr' && id !== 'vultrpaid' && id !== 'cheapllm', settings: off });
   assert.equal(text[0].surplusKey, 'ds1017', 'Luna-first text chains keep 1017');
   assert.equal(text[0].model, 'deepseek-v4.1-flash-1017');
-  const on = M.withExtraKeyLegs([deep, cli], { has: () => true, settings: per({ vision: true }), pipeline: 'vision' });
+  const on = M.withExtraKeyLegs([deep, cli], { has: id => id !== 'openference' && id !== 'runcrate' && id !== 'tokenharbor' && id !== 'cphydrogen' && id !== 'cpgemini38' && id !== 'numesflash' && id !== 'numesergo' && id !== 'vultr' && id !== 'vultrpaid' && id !== 'cheapllm', settings: per({ vision: true }), pipeline: 'vision' });
   assert.equal(on[0].surplusKey, 'ds1017', 'vision:true (or absent) = v7 behaviour');
   assert.equal(M.readExtraKnob('x', () => '{"vision": false}').vision, false);
   assert.equal(M.readExtraKnob('x', () => '{"vision": "no"}').vision, undefined, 'only booleans count');
@@ -259,7 +259,7 @@ test('v8: every 1017 request gets at least a 64K output budget; others unchanged
   assert.equal(M.requestTrace.length, before, 'non-Surplus requests are not traced');
 });
 
-test('v9: a "no seller above the minimum" miss hands over at once and skips the key+model for 60 s; other errors retry', async () => {
+test('v15c: a "no seller above the minimum" miss hands over at once, but the key is NOT skipped - the next call asks again', async () => {
   let clock = 1_000_000;
   const calls = [];
   let mode = 'market';
@@ -281,16 +281,15 @@ test('v9: a "no seller above the minimum" miss hands over at once and skips the 
   assert.deepEqual(waits, []);
   const e2 = await attempt({ spec, opts: {} }).catch(e => e);
   assert.equal(e2.code, 'surplus_ds1017_key_exhausted');
-  assert.equal(calls.length, 1, 'within 60 s: skipped without a request');
-  assert.ok(M.extraStats.ds1017.marketSkips >= 1);
+  assert.equal(calls.length, 2, 'v15c: the very next call asks the key again (no 60 s skip)');
   const other = await attempt({ spec: { ...spec, surplusKey: 'fourth', model: 'gpt-6-luna' }, opts: {} }).catch(e => e);
-  assert.equal(calls.length, 2, 'another key+model is not affected');
-  clock += 60001; mode = 'sellers';
+  assert.equal(calls.length, 3, 'another key+model is not affected');
+  clock += 1000; mode = 'sellers';
   await attempt({ spec, opts: {} }).catch(() => {});
-  assert.equal(calls.length, 3, 'after 60 s the key is tried again; 503 no_healthy_sellers is a market miss too');
-  clock += 60001; mode = 'other'; waits.length = 0;
+  assert.equal(calls.length, 4, 'one second later the key is tried again; 503 no_healthy_sellers is a market miss too (no retries)');
+  clock += 1000; mode = 'other'; waits.length = 0;
   await attempt({ spec, opts: {} }).catch(() => {});
-  assert.equal(calls.length, 7, 'other errors keep 1 try + 3 retries');
+  assert.equal(calls.length, 8, 'other errors keep 1 try + 3 retries');
   assert.equal(waits.length, 3);
   clock += 1; mode = 'ok';
   assert.equal(await attempt({ spec, opts: {} }), 'served', 'a non-market failure does not block the key');

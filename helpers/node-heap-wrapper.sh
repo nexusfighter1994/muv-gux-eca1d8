@@ -10,6 +10,21 @@
 # Rollback: mv /usr/local/bin/node.real /usr/local/bin/node
 case " $* " in
   *" dist/index.mjs "*) : "${VF_TRANSITION_BAKE_CONCURRENCY:=4}"; export VF_TRANSITION_BAKE_CONCURRENCY
+    # vf-api-env-defaults-v1 (30.11. Claude): values that were only set hot in the running API and in docker-compose.apps.yml;
+    # an API restart inside the container lost them. Defaults for the API process, the container env wins.
+    : "${VIDFORGE_ANIMATION_SEGMENT_CONCURRENCY:=24}"; export VIDFORGE_ANIMATION_SEGMENT_CONCURRENCY
+    : "${VIDFORGE_ANIMATION_STALL_TIMEOUT_MS:=1800000}"; export VIDFORGE_ANIMATION_STALL_TIMEOUT_MS
+    : "${VIDFORGE_CA_FINISH:=0}"; export VIDFORGE_CA_FINISH
+    : "${VF_VIDEO_PIPELINE_MAX_DOWNLOADS:=1}"; export VF_VIDEO_PIPELINE_MAX_DOWNLOADS
+    : "${VIDFORGE_PROGRESS_SNAPSHOT_MIN_MS:=5000}"; export VIDFORGE_PROGRESS_SNAPSHOT_MIN_MS
+    : "${VIDFORGE_RENDER_THREADS:=1}"; export VIDFORGE_RENDER_THREADS
+    : "${PRODUCER_BROWSER_GPU_MODE:=software}"; export PRODUCER_BROWSER_GPU_MODE
+    : "${PRODUCER_DISABLE_GPU:=true}"; export PRODUCER_DISABLE_GPU
+    : "${PRODUCER_HEADLESS_SHELL_PATH:=/app/render/remotion-engine/remotion/node_modules/.remotion/chrome-headless-shell/linux64/chrome-headless-shell-linux64/chrome-headless-shell}"; export PRODUCER_HEADLESS_SHELL_PATH
+    : "${HYPERFRAMES_FFMPEG_PATH:=/data/runtime/bin/hf-ffmpeg-vps.sh}"; export HYPERFRAMES_FFMPEG_PATH
+    # vf-malloc-arena-v1 (03.12.2026 Claude, owner "Ja mach"): after 72.7 h the API had ~5.1 GB native memory outside V8
+    #   (glibc arena fragmentation suspected, 18 threads); 2 arenas keep it smaller. Undo: delete these 3 lines.
+    : "${MALLOC_ARENA_MAX:=2}"; export MALLOC_ARENA_MAX
     exec /usr/local/bin/node.real --max-old-space-size=14336 --max-semi-space-size=64 --perf-basic-prof-only-functions "$@" ;;
   *) exec /usr/local/bin/node.real --max-old-space-size=14336 "$@" ;;
 esac

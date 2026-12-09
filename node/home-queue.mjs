@@ -3,6 +3,8 @@ import crypto from 'node:crypto';
 import homeRam from './home-ram-estimate.cjs';
 import homePoolClaim from './home-pool-claim.cjs';
 import homeDispatch from './home-dispatch-limit.cjs';
+import homeFastDrain from './home-queue-fast-drain.cjs';
+import schedulerStatsCache from './scheduler-stats-cache.cjs';
 
 export function withoutHomeFfmpegLane(getContext,runContext,fn){
   const context=getContext();
@@ -91,6 +93,19 @@ export function createHomeQueue({getState,getCapacity,memoryGate,claim,isAborted
       candidateActive:candidateCount(),candidateQueued:getState().waiters.filter(w=>eligible(w)&&candidate(w)).length,
       admitted,checkedAt:new Date(now()).toISOString()};},
   };
+  // vf-custom:home-queue-fast-drain-v1 (2026-11-29): the sort-per-claim drain above took 28 % of the API main thread
+  // with ~3,700 ffmpeg waiters; the one-pass selection picks the same waiter. Off: VF_HOME_QUEUE_FAST_DRAIN=0.
+  if(process.env.VF_HOME_QUEUE_FAST_DRAIN!=='0'){
+    try{
+      const fast=homeFastDrain.createFastDrain({scopes,capacity,getState,memoryGate,claim,candidate,eligible,claimable,
+        candidateCap,canClaim,newNonce});
+      const slowDrain=api.drain,slowStats=api.stats;
+      const fastStats=()=>{const s=slowStats();s.admitted+=fast.counters.claimed;s.fastDrain=fast.counters;return s;};
+      api.drain=fast.drain;api.stats=fastStats;
+      api.__vfFastDrain={counters:fast.counters,restore(){if(api.drain===fast.drain)api.drain=slowDrain;
+        if(api.stats===fastStats)api.stats=slowStats;delete api.__vfFastDrain;return true;}};
+    }catch(e){console.warn('[pc-home-queue] fast drain unavailable',e?.message||e);}
+  }
   return api;
 }
 
@@ -275,6 +290,13 @@ export function installHomeAdmission({scheduler,getState,getContext,claim,getAdm
   };
   const timer=schedule(tick);timer.unref?.();
   queue.stop=()=>{clearInterval(timer);globalThis.__vfHomeQueueEnabled=false;};
+  // vf-custom:scheduler-stats-cache-v1 (2026-11-29): scheduler.stats(jobId) per open progress stream took 46 % of
+  // the API main thread. Installed late so it wraps every other stats wrapper. Off: VF_STATS_CACHE=0.
+  if(process.env.VF_STATS_CACHE!=='0'){
+    const statsTimer=setTimeout(()=>{try{if(!globalThis.__vfStatsCache)schedulerStatsCache.install(scheduler);}
+      catch(e){console.warn('[vf-custom] scheduler stats cache unavailable',e?.message||e);}},60000);
+    statsTimer.unref?.();
+  }
   globalThis.__vfHomeQueue=queue;
   globalThis.__vfHomeContext=getContext;
   tick();

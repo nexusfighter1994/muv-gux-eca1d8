@@ -238,6 +238,135 @@ async function main() {
     assert.equal(isSseResponse('https://api.example/v1/chat', { headers: { Accept: 'text/event-stream' } }, sseByHeader), true);
   });
 
+  // 10. Direct HTTP SSE transport: coalesces 200 raw TCP chunks, handles gzip, 429 error, 302 redirect, and AbortSignal
+  await run('direct-http-sse-transport-full-parity', async () => {
+    const http = require('node:http');
+    const zlib = require('node:zlib');
+    const { isBlockedPrivateIp } = require('./vf-sse-coalesce.cjs');
+    assert.equal(isBlockedPrivateIp('127.0.0.1'), true);
+    assert.equal(isBlockedPrivateIp('10.0.3.1'), true);
+    assert.equal(isBlockedPrivateIp('192.168.1.5'), true);
+    assert.equal(isBlockedPrivateIp('::ffff:127.0.0.1'), true);
+    assert.equal(isBlockedPrivateIp('YOUR.SERVER.IP'), false);
+    assert.equal(isBlockedPrivateIp('104.20.31.177'), false);
+
+    let lastReqBody = '';
+    const srv = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', c => chunks.push(c));
+      req.on('end', () => {
+        lastReqBody = Buffer.concat(chunks).toString('utf8');
+        if (req.url === '/sse-raw') {
+          res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+          let i = 0;
+          const send = () => {
+            if (i >= 100) { res.end(); return; }
+            res.write(i % 2 === 0 ? `data: {"tok":${i}}\n` : '\n');
+            i++;
+            if (i % 20 === 0) setImmediate(send);
+            else send();
+          };
+          send();
+          return;
+        }
+        if (req.url === '/sse-gzip') {
+          res.writeHead(200, { 'content-type': 'text/event-stream', 'content-encoding': 'gzip' });
+          res.end(zlib.gzipSync(Buffer.from('data: compressed-ok\n\n')));
+          return;
+        }
+        if (req.url === '/sse-429') {
+          res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '7' });
+          res.end('{"error":"rate_limited"}');
+          return;
+        }
+        if (req.url === '/sse-302') {
+          res.writeHead(302, { location: '/sse-raw' });
+          res.end();
+          return;
+        }
+        if (req.url === '/sse-slow') {
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          res.write('data: start\n\n');
+          // Keep open until aborted
+          return;
+        }
+        res.writeHead(404); res.end();
+      });
+    });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    const fakeTarget = { fetch: globalThis.fetch };
+    const handle = install({ target: fakeTarget, flushMs: 30, maxBytes: 8192, directTransport: true });
+    try {
+      // Raw POST SSE stream
+      const r1 = await fakeTarget.fetch(`http://127.0.0.1:${port}/sse-raw`, {
+        method: 'POST',
+        headers: { accept: 'text/event-stream', 'content-type': 'application/json', authorization: 'Bearer test-key' },
+        body: JSON.stringify({ model: 'test', stream: true }),
+        redirect: 'manual',
+      });
+      assert.equal(r1 instanceof Response, true);
+      assert.equal(r1.ok, true);
+      assert.equal(r1.status, 200);
+      assert.equal(lastReqBody, '{"model":"test","stream":true}');
+      const { buf, reads } = await readAll(r1.body);
+      assert.ok(buf.toString('utf8').includes('data: {"tok":98}\n\n'));
+      assert.ok(reads <= 4, `expected coalesced reads <= 4, got ${reads}`);
+      assert.equal(handle.stats.directRequests, 1);
+
+      // Gzipped SSE
+      const rGz = await fakeTarget.fetch(`http://127.0.0.1:${port}/sse-gzip`, {
+        method: 'POST',
+        headers: { accept: 'text/event-stream' },
+        body: '{}',
+        redirect: 'manual',
+      });
+      assert.equal(await rGz.text(), 'data: compressed-ok\n\n');
+
+      // HTTP 429 error response
+      const r429 = await fakeTarget.fetch(`http://127.0.0.1:${port}/sse-429`, {
+        method: 'POST',
+        headers: { accept: 'text/event-stream' },
+        body: '{}',
+        redirect: 'manual',
+      });
+      assert.equal(r429.ok, false);
+      assert.equal(r429.status, 429);
+      assert.equal(r429.headers.get('retry-after'), '7');
+      assert.equal(await r429.text(), '{"error":"rate_limited"}');
+
+      // 302 manual redirect
+      const r302 = await fakeTarget.fetch(`http://127.0.0.1:${port}/sse-302`, {
+        method: 'POST',
+        headers: { accept: 'text/event-stream' },
+        body: '{}',
+        redirect: 'manual',
+      });
+      assert.equal(r302.status, 302);
+      assert.equal(r302.headers.get('location'), '/sse-raw');
+      await r302.body.cancel();
+
+      // AbortSignal mid-stream
+      const ac = new AbortController();
+      const rSlow = await fakeTarget.fetch(`http://127.0.0.1:${port}/sse-slow`, {
+        method: 'POST',
+        headers: { accept: 'text/event-stream' },
+        body: '{}',
+        signal: ac.signal,
+        redirect: 'manual',
+      });
+      const reader = rSlow.body.getReader();
+      const first = await reader.read();
+      assert.equal(Buffer.from(first.value).toString('utf8'), 'data: start\n\n');
+      ac.abort();
+      await assert.rejects(() => reader.read(), err => err && err.name === 'AbortError');
+      assert.equal(handle.stats.activeStreams, 0);
+    } finally {
+      handle.uninstall();
+      await new Promise(r => srv.close(r));
+    }
+  });
+
   console.log(`ALL ${passed} TESTS PASSED`);
 }
 

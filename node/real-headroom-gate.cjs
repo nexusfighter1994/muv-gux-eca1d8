@@ -8,7 +8,14 @@
 // Off switch without restart: /data/runtime/vf-real-headroom.json {"enabled":false}.
 const fs = require('node:fs');
 
-const VERSION = 'real-headroom-v10';
+const VERSION = 'real-headroom-v11';
+// v11 (2026-12-09, owner: "Dann fixe das RAM Problem"): native live_headroom refused ffmpeg slots while 16-18 GB were
+// really free and the server was half idle (load 21-25/16 cores): native pendingMb = full learned PEAK of every slot
+// granted in the last 15 s (13.7 GB) minus a 2 GB reserve left no room for a 3 GB slot -> ffmpeg 8-13/18 with 5,900
+// waiting. Runtime liveHeadroomLanes (array of lane names, default ['render'] when renderLiveHeadroom is true = v10)
+// applies the same real-free/floor math (pending x pendingShare, recent grants, floorMb, hardFloorMb) to live_headroom
+// refusals of those lanes. Floors unchanged.
+const validLane = value => typeof value === 'string' && /^[a-zA-Z_]{2,32}$/.test(value);
 // v2: many small ffmpeg admissions took every bit of headroom and starved the render lane (0/6,
 // 2026-11-05 06:27). While a render refusal is recent, other lanes must leave room for that slot.
 // v3: native pendingMb already holds the slots admitted here until they warm up (<= ~8 s), so
@@ -87,7 +94,8 @@ function createSettingsReader({ file = FILE, now = Date.now, read = path => fs.r
       recentMs: validWindow(window) ? window : RECENT_MS,
       pendingShare: validShare(share) ? share : 1, renderLiveHeadroom: raw?.renderLiveHeadroom === true,
       renderHoldMs: validHold(hold) ? hold : RENDER_HOLD_MS, ...(validFloor(rfloor) ? { renderFloorMb: rfloor } : {}),
-      ...(validHard(hard) ? { hardFloorMb: hard } : {}) };
+      ...(validHard(hard) ? { hardFloorMb: hard } : {}),
+      ...(Array.isArray(raw?.liveHeadroomLanes) && raw.liveHeadroomLanes.every(validLane) ? { liveHeadroomLanes: [...raw.liveHeadroomLanes] } : {}) };
     return value;
   };
 }
@@ -155,7 +163,10 @@ function createRealHeadroomGate(original, { available, now = Date.now,
       return result;
     }
     const current = settings(), { enabled, floorMb } = current;
-    const renderLive = wait?.reasonKey === 'live_headroom' && request?.lane === 'render' && current?.renderLiveHeadroom === true;
+    // v11: lanes whose live_headroom refusals get the real-free math (v6-v10: only 'render' via renderLiveHeadroom)
+    const liveLanes = Array.isArray(current?.liveHeadroomLanes) ? current.liveHeadroomLanes
+      : (current?.renderLiveHeadroom === true ? ['render'] : []);
+    const renderLive = wait?.reasonKey === 'live_headroom' && liveLanes.includes(request?.lane);
     if (wait?.reasonKey !== 'app_budget' && !renderLive) return result;
     if (!enabled) return result;
     const predicted = num(wait.predictedSlotMb), rawPending = num(wait.pendingMb), pending = Number.isFinite(rawPending) ? Math.max(0, rawPending) : 0;
@@ -206,7 +217,10 @@ function createRealHeadroomGate(original, { available, now = Date.now,
     if (render) renderWait = null;
     if (predicted > 0) recent.push({ at, mb: predicted });
     stats.overrides++; stats.overrideMb += Math.round(predicted);
-    if (renderLive) stats.renderLiveOverrides = (stats.renderLiveOverrides || 0) + 1;
+    if (renderLive) {
+      if (render) stats.renderLiveOverrides = (stats.renderLiveOverrides || 0) + 1;
+      else stats.liveOverrides = { ...(stats.liveOverrides || {}), [request?.lane]: ((stats.liveOverrides || {})[request?.lane] || 0) + 1 };
+    }
     stats.lastOverrideAt = new Date(at).toISOString(); stats.lastKey = `${request?.lane}/${request?.key}`;
     return { allowed: true };
   }

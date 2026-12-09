@@ -579,6 +579,42 @@ def node():
         if 'node.authRetry' not in previous['report']:
             runpy.run_path(str(HERE / 'auth-retry-install.py'))['patch_node'](text)
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.authRetry': 'ok'}}
+        if 'node.chunkAuthRetry' not in previous['report']:
+            # Added 2026-11-30 (chunk-auth-retry-install.py); node() installs it right behind the auth-retry hook.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.chunkAuthRetry': 'ok'}}
+        if 'node.costSummaryThrottle' not in previous['report']:
+            # Added 2026-11-30 (cost-summary-throttle-install.py); node() installs it right behind the chunk-auth-retry hook.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.costSummaryThrottle': 'ok'}}
+        if 'node.pauseMapRelease' not in previous['report']:
+            # Added 2026-11-30 (pause-map-release-install.py); node() installs it right behind the cost-summary-throttle hook.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.pauseMapRelease': 'ok'}}
+        if 'node.sseDataDetector' not in previous['report']:
+            # Added 2026-11-30 (sse-data-detector-install.py); node() installs it right behind the pause-map-release hook.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.sseDataDetector': 'ok'}}
+        if 'node.stepsParseMemo' not in previous['report']:
+            # Added 2026-12-02 (steps-memo-install.py); node() installs it right behind the sse-data-detector hook.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.stepsParseMemo': 'ok'}}
+        if 'node.drainThrottle' not in previous['report']:
+            # Added 2026-12-02 (drain-throttle-install.py); node() installs it right behind the steps-parse-memo hook.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.drainThrottle': 'ok'}}
+        if 'node.keyRegionsFast' not in previous['report']:
+            # Added 2026-12-02 (key-regions-install.py); node() installs it right behind the drain-throttle hook.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.keyRegionsFast': 'ok'}}
+        if 'node.bundleSwitches' not in previous['report']:
+            # Added 2026-12-03 (bundle-switches-install.py); node() installs it right behind the thumbnail-guard hook.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.bundleSwitches': 'ok'}}
+        if 'node.bootHotInstalls' not in previous['report']:
+            # Added 2026-12-03 (boot-hot-installs-install.py); node() installs it right behind the bundle switches.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.bootHotInstalls': 'ok'}}
+        if 'node.thumbnailDirections' not in previous['report']:
+            # Added 2026-12-04 (thumbnail-directions-install.py); node() installs it right behind the boot hot installs.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.thumbnailDirections': 'ok'}}
+        if 'node.sttGlitchRetry' not in previous['report']:
+            # Added 2026-12-05 (stt-glitch-retry-install.py); node() installs it right behind the thumbnail directions.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.sttGlitchRetry': 'ok'}}
+        if 'ui.thumbnailDirections' not in previous['report']:
+            # Added 2026-12-04; ui() adds the form field script (ui/vf-thumb-directions.js) to index.html.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'ui.thumbnailDirections': 'ok'}}
         if 'fflow.fxEncodeWait' not in previous['report']:
             # Python-side hook added 2026-11-09; fflow() installs it, older reports predate it.
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'fflow.fxEncodeWait': 'ok'}}
@@ -648,6 +684,20 @@ def node():
         note('node.longVideoCap', True)
         text = runpy.run_path(str(HERE / 'auth-retry-install.py'))['patch_node'](text)
         note('node.authRetry', True)
+        text = runpy.run_path(str(HERE / 'chunk-auth-retry-install.py'))['patch_node'](text)
+        note('node.chunkAuthRetry', True)
+        text = runpy.run_path(str(HERE / 'cost-summary-throttle-install.py'))['patch_node'](text)
+        note('node.costSummaryThrottle', True)
+        text = runpy.run_path(str(HERE / 'pause-map-release-install.py'))['patch_node'](text)
+        note('node.pauseMapRelease', True)
+        text = runpy.run_path(str(HERE / 'sse-data-detector-install.py'))['patch_node'](text)
+        note('node.sseDataDetector', True)
+        text = runpy.run_path(str(HERE / 'steps-memo-install.py'))['patch_node'](text)
+        note('node.stepsParseMemo', True)
+        text = runpy.run_path(str(HERE / 'drain-throttle-install.py'))['patch_node'](text)
+        note('node.drainThrottle', True)
+        text = runpy.run_path(str(HERE / 'key-regions-install.py'))['patch_node'](text)
+        note('node.keyRegionsFast', True)
         text = runpy.run_path(str(HERE / 'pod-rescue-install.py'))['patch_node'](text)
         note('node.podRescue', True)
         text = runpy.run_path(str(HERE / 'oversize-chunk-install.py'))['patch_node'](text)
@@ -656,6 +706,14 @@ def node():
         note('node.podOverflow', True)
         text = runpy.run_path(str(HERE / 'thumbnail-guard-install.py'))['patch_node'](text)
         note('node.thumbnailGuard', True)
+        text = runpy.run_path(str(HERE / 'bundle-switches-install.py'))['patch_node'](text)
+        note('node.bundleSwitches', True)
+        text = runpy.run_path(str(HERE / 'boot-hot-installs-install.py'))['patch_node'](text)
+        note('node.bootHotInstalls', True)
+        text = runpy.run_path(str(HERE / 'thumbnail-directions-install.py'))['patch_node'](text)
+        note('node.thumbnailDirections', True)
+        text = runpy.run_path(str(HERE / 'stt-glitch-retry-install.py'))['patch_node'](text)
+        note('node.sttGlitchRetry', True)
         write(bundle, text, crlf)
         note('node.bundle', True, 'already patched')
         (target / 'hooks-build.json').write_text(json.dumps({
@@ -893,6 +951,20 @@ def node():
     note('node.longVideoCap', True)
     text = runpy.run_path(str(HERE / 'auth-retry-install.py'))['patch_node'](text)
     note('node.authRetry', True)
+    text = runpy.run_path(str(HERE / 'chunk-auth-retry-install.py'))['patch_node'](text)
+    note('node.chunkAuthRetry', True)
+    text = runpy.run_path(str(HERE / 'cost-summary-throttle-install.py'))['patch_node'](text)
+    note('node.costSummaryThrottle', True)
+    text = runpy.run_path(str(HERE / 'pause-map-release-install.py'))['patch_node'](text)
+    note('node.pauseMapRelease', True)
+    text = runpy.run_path(str(HERE / 'sse-data-detector-install.py'))['patch_node'](text)
+    note('node.sseDataDetector', True)
+    text = runpy.run_path(str(HERE / 'steps-memo-install.py'))['patch_node'](text)
+    note('node.stepsParseMemo', True)
+    text = runpy.run_path(str(HERE / 'drain-throttle-install.py'))['patch_node'](text)
+    note('node.drainThrottle', True)
+    text = runpy.run_path(str(HERE / 'key-regions-install.py'))['patch_node'](text)
+    note('node.keyRegionsFast', True)
     text = runpy.run_path(str(HERE / 'pod-rescue-install.py'))['patch_node'](text)
     note('node.podRescue', True)
     text = runpy.run_path(str(HERE / 'oversize-chunk-install.py'))['patch_node'](text)
@@ -901,6 +973,14 @@ def node():
     note('node.podOverflow', True)
     text = runpy.run_path(str(HERE / 'thumbnail-guard-install.py'))['patch_node'](text)
     note('node.thumbnailGuard', True)
+    text = runpy.run_path(str(HERE / 'bundle-switches-install.py'))['patch_node'](text)
+    note('node.bundleSwitches', True)
+    text = runpy.run_path(str(HERE / 'boot-hot-installs-install.py'))['patch_node'](text)
+    note('node.bootHotInstalls', True)
+    text = runpy.run_path(str(HERE / 'thumbnail-directions-install.py'))['patch_node'](text)
+    note('node.thumbnailDirections', True)
+    text = runpy.run_path(str(HERE / 'stt-glitch-retry-install.py'))['patch_node'](text)
+    note('node.sttGlitchRetry', True)
     text, _rp_state = runpy.run_path(str(HERE / 'restart-pack-install.py'))['patch_bundle'](text, (target / 'home-siglip.mjs').read_text(encoding='utf-8'))
     write(bundle, text, crlf)
     (target / 'hooks-build.json').write_text(json.dumps({'fingerprints': {**found, 'app': app, 'owner': owner, 'db': db}, 'report': report}, indent=1))
@@ -968,6 +1048,12 @@ def ui():
             text = text.replace('</head>', additions + '</head>', 1)
             write(index, text, crlf)
         note('ui.inject', MARK in text, 'no </head>')
+    # 2026-12-04: form field "Thumbnail-Vorgaben" (ui/vf-thumb-directions.js, copied with the other ui files above).
+    text, crlf = read(index)
+    patched = runpy.run_path(str(HERE / 'thumbnail-directions-install.py'))['patch_html'](text)
+    if patched != text:
+        write(index, patched, crlf)
+    note('ui.thumbnailDirections', True)
 
 
 if __name__ == '__main__':
@@ -978,6 +1064,16 @@ if __name__ == '__main__':
     _search_db = Path(os.environ.get('VF_SEARCH_DB', '/app/engines/search/app/database.py'))
     runpy.run_path(str(HERE / 'search-db-lock-install.py'))['install'](_search_db)
     print('[vf-custom] search.dbLockSerialize: ok')
+    # Image search fixes of 2026-11-30. Each one stops the build when its anchors are gone: proxy health
+    # (dead proxies are paused and swapped), Bing through the system curl, brave.images in the engine list.
+    runpy.run_path(str(HERE / 'search-proxy-health-install.py'))['install'](_search_db.parent)
+    print('[vf-custom] search.proxyHealth: ok')
+    print('[vf-custom] search.directBing:', runpy.run_path(str(HERE / 'search-direct-bing-install.py'))['build']())
+    print('[vf-custom] search.braveImages:', runpy.run_path(str(HERE / 'search-brave-images-install.py'))['build']())
+    # 2026-12-01: the search app runs on Python's own asyncio loop (search-asyncio-loop/uvloop.py answers uvicorn's
+    # 'import uvloop' with ImportError); a stray uvicorn answer can no longer land in the search database file.
+    shutil.copy2(HERE / 'search-asyncio-loop' / 'uvloop.py', _search_db.parent.parent / 'uvloop.py')
+    print('[vf-custom] search.asyncioLoop: ok')
     node()
     ui()
     subprocess.run(['node', str(HERE / 'eta-display' / 'installer.cjs'), str(DIST / 'index.mjs')], check=True)
@@ -985,11 +1081,16 @@ if __name__ == '__main__':
     subprocess.run(['node', str(HERE / 'infographic-timeline' / 'child-installer.cjs'),
                     '--root', str(DIST.parent.parent), '--apply'], check=True)
     note('render.infographicTimeline', True)
-    # Chart headings never wait for the spoken-text gate. Then rebuild the Remotion
-    # prebundle: any patched source (incl. the timeline patch above) makes the baked
-    # bundle stale and every render would bundle webpack again.
+    # Chart headings never wait for the spoken-text gate.
     subprocess.run(['node', str(HERE / 'remotion-heading' / 'installer.cjs'),
+                    '--root', str(DIST.parent.parent), '--apply'], check=True)
+    # 2026-12-03 owner "Manche infographics starten erst nach sekunden pause ... fixe das ganz": a spoken cue that
+    # would hold the chart build past 1 s is dropped (render.mjs, after the timeline hook) and a chart without a
+    # heading is not text-gated (SpokenText.tsx, after the heading patch). Then rebuild the Remotion prebundle: any
+    # patched source (timeline, heading, this) makes the baked bundle stale and every render would bundle again.
+    subprocess.run(['node', str(HERE / 'infographic-early-start' / 'installer.cjs'),
                     '--root', str(DIST.parent.parent), '--apply', '--prebundle'], check=True)
+    note('render.infographicEarlyStart', True)
     _route_install.patch_library(FRAMESHIFT_LIB)
     checks = [['node', '--check', str(FRAMESHIFT_LIB / name)] for name in _route_install.LIBRARY] + [['node', '--check', str(DIST / 'index.mjs')]] + [['node', '--check', str(p)] for p in (DIST / 'vf-custom').glob('*.mjs')] + [['node', '--check', str(p)] for p in (DIST / 'vf-custom').glob('*.cjs')] \
         + [[sys.executable, '-m', 'py_compile', str(CORE / 'ffmpeg.py'), str(ROUTES), str(CORE / 'pc_ffmpeg_hook.py'), str(CORE / 'pc_scene_hook.py'), str(CORE / 'pc_ffmpeg_protocol.py'), str(CORE / 'pc_transfer_limits.py'), str(CORE / 'ffmpeg_duration_timeout.py'), str(CORE / 'fxtransitions' / 'runner.py'), str(_search_db)]]

@@ -36,6 +36,20 @@ function createImagePreparer() {
     return false;
   }
 
+  let cachedLimitFn = null, cachedLimitVal = null, cachedLimitAt = -Infinity;
+  function readCapCached(readLimit) {
+    const now = Date.now();
+    if (readLimit === cachedLimitFn && cachedLimitVal !== null && now - cachedLimitAt < 1000 && now >= cachedLimitAt) {
+      return cachedLimitVal;
+    }
+    const raw = readLimit();
+    const cap = Math.max(1, Math.min(MAX_ACTIVE, 2 * Math.floor(Number(raw) || 1)));
+    cachedLimitFn = readLimit;
+    cachedLimitVal = cap;
+    cachedLimitAt = now;
+    return cap;
+  }
+
   function pump() {
     pruneAborted(waiting);
     while(waiting.length>0) {
@@ -49,7 +63,7 @@ function createImagePreparer() {
           continue;
         }
         let cap;
-        try{cap=Math.max(1,Math.min(MAX_ACTIVE,2*Math.floor(Number(item.readLimit())||1)));}
+        try{cap=readCapCached(item.readLimit);}
         catch(error){
           waiting.splice(i,1);
           item.signal.removeEventListener('abort',item.abort);
