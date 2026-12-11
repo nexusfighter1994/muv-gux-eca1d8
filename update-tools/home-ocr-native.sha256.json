@@ -1,0 +1,9 @@
+{
+ "_note": "SHA-256 (LF line endings) of the upstream SigLIP/OCR engine files home-ocr-worker expects (/app/engines/siglip/app, VidForge 2026.12.08.13). Used by verify-home-ocr.cjs when the full reference copies are not present (public export).",
+ "files": {
+  "ocr.py": "596b9332f999ed47c6ed558084b478f2c73cbccd393dcbdb682ef4f00d7ae979",
+  "image_io.py": "aa7d41c60a995bf58e81a795757e48ee2567989be9dd96f437eb0513da648149",
+  "schemas.py": "36a397b01729a4c45cffba6be17b33c633a23637e0617b6039c5186a9c5e10ec",
+  "concurrency.py": "5111f4e36f9a5f805a5b3b68d38c6efbb599cceb126dd68e2c175d3a54bd3e81"
+ }
+}
