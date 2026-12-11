@@ -219,8 +219,11 @@ function createOversizeChunk({ buildPayload, renderPart, basePath, tmpPath, fini
         const input = /\.mp3$/i.test(String(row.voiceover_path)) ? ['-f', 'mp3', '-i', row.voiceover_path] : ['-i', row.voiceover_path];
         await run(execFile, 'ffmpeg', ['-v', 'error', '-y', ...input, '-ss', part.startSec.toFixed(6), '-t', part.durationSec.toFixed(6),
           '-vn', '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le', voice]);
+        // allowLastFrameHold: the native chunk renderer passes it since 2026.12.08 (a rounding gap between the clips and
+        // the narration holds the last frame instead of failing the payload); older builders ignore the key.
         const payload = buildPayload({ segments: segments.slice(part.from, part.to), transitions: part.transitions,
           voiceoverSource: voice, voiceoverDurationSec: part.durationSec, filename: `chunk_${chunkNumber}_part${part.index + 1}.mp4`,
+          allowLastFrameHold: true,
           ...(typeof motionBlur === 'boolean' ? { motionBlur } : {}), ...(outputQuality ? { outputQuality } : {}) });
         fs.rmSync(video, { force: true });
         await renderPart({ payload, targetPath: video, jobId, chunkId: row.id, contentSeconds: part.durationSec });

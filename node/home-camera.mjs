@@ -3,6 +3,9 @@ export const CAMERA_CALLBACK_HASHES=new Set([
   'ab53c80c8395330e176ee06102c6dcef46ada40eab55058c0b5390c7db72a7be',
   '75865c1cd4fdeb6e72253dc85d0fa6e3fea9f412ec809cda0bd8195dae82f744',
   '1e8853ffad802f896849710d649b0dcee11380c30b9b3ed5721262d54f6194e9',
+  // 2026.12.08.13 (both camera callbacks identical after renaming)
+  '08f0a85637fd1a4667ea1add34b546cc39aba850c9dc71deeb50405353fac5ef',
+  'bd9901b1f50e7cc7074854b0fdee42237a52831c2a9abef89d11768bf7dab40b',
 ]);
 export function cameraRequestAllowed(r){
   if(!r||Object.keys(r).sort().join(',')!=='camera_path,duration_frames,fps,source,target_resolution,wait_for_results')return false;

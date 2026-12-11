@@ -24,7 +24,8 @@ def patch_node(text):
         re.escape(MARKER) + r'if\(typeof (?P<value>[\w$]+)\?\.path!=="string"\|\|!'
         r'(?P=value)\.path\.trim\(\)\)return null;'
     )
-    if re.search(r'if\(![\w$]+\?\.path\)return [\w$]+\(\{level:"warn",step:"thumbnails",message:`Thumbnail variant .*? has no image path', body):
+    # Native guard (since 2026.11.27; 2026.12.08 calls a cleanup first: if(f(),!O?.path)return ...).
+    if re.search(r'if\((?:[\w$]+\(\),)?![\w$]+\?\.path\)return [\w$]+\(\{level:"warn",step:"thumbnails",message:`Thumbnail variant .*? has no image path', body):
         if MARKER in text:
             return text
         return text + '\n' + MARKER + '\n'

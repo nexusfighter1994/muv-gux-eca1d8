@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 
 
-CONTRACT_VERSION = "vf-custom-52-20261104"
+CONTRACT_VERSION = "vf-custom-81-20261209"
 REQUIRED_HOOKS = (
     "python.memoryReclaim",
     "fflow.ffmpegOffload",
@@ -67,6 +67,7 @@ REQUIRED_HOOKS = (
     "node.surplusVisionBudget",
     "node.realHeadroomGate",
     "node.surplusModelKeys",
+    "node.alignmentCollapseGuard",
     "node.sfxCloseOnce",
     "node.ffmpegDefaultTimeout",
     "node.runpodPool",
@@ -77,6 +78,9 @@ REQUIRED_HOOKS = (
     "node.costSummaryThrottle",
     "node.pauseMapRelease",
     "node.sseDataDetector",
+    "node.stepsParseMemo",
+    "node.drainThrottle",
+    "node.keyRegionsFast",
     "node.podRescue",
     "node.oversizeChunk",
     "node.podOverflow",

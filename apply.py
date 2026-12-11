@@ -396,7 +396,8 @@ def thumbnail_openlux(text):
     sensitive = re.search(r'\?\.noRetry===!0\|\|([\w$]+)\(', cli_body)
     start_generate = text.find('async function ' + str(generate) + '(')
     end_generate = text.find('async function ', start_generate + len('async function '))
-    control = re.search(r'if\((?:[\w$]+\?\.noFallback\|\|)?([\w$]+)\([\w$]+,\{jobId:[\w$]+,scheduler:([\w$]+)\}\)\)throw', text[start_generate:end_generate])
+    # 2026.12.08 puts the LLM-circuit check first: if(xr(b)||b?.noFallback||Bi(b,{jobId:n,scheduler:Oe}))throw b
+    control = re.search(r'if\((?:[\w$]+\([\w$]+\)\|\|)?(?:[\w$]+\?\.noFallback\|\|)?([\w$]+)\([\w$]+,\{jobId:[\w$]+,scheduler:([\w$]+)\}\)\)throw', text[start_generate:end_generate])
     if not all([cli, generate, provider, credential, crop, suffix, control, sensitive]):
         note('node.thumbnailOpenlux', False, 'thumbnail/provider fingerprints missing')
         return text
@@ -549,6 +550,15 @@ def node():
         if 'node.surplusModelKeys' not in previous['report']:
             runpy.run_path(str(HERE / 'surplus-model-keys-install.py'))['patch_node'](text)
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.surplusModelKeys': 'ok'}}
+        if 'node.alignmentCollapseGuard' not in previous['report']:
+            runpy.run_path(str(HERE / 'alignment-collapse-guard-install.py'))['patch_node'](text)
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.alignmentCollapseGuard': 'ok'}}
+        if 'node.mediaFixes' not in previous['report']:
+            runpy.run_path(str(HERE / 'media-fixes-install.py'))['patch_node'](text)
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.mediaFixes': 'ok'}}
+        if 'node.staticPod' not in previous['report']:
+            runpy.run_path(str(HERE / 'static-pod-install.py'))['check'](text)
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.staticPod': 'ok'}}
         if 'node.sfxCloseOnce' not in previous['report']:
             runpy.run_path(str(HERE / 'sfx-close-once-install.py'))['patch_node'](text)
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.sfxCloseOnce': 'ok'}}
@@ -672,6 +682,13 @@ def node():
         note('node.realHeadroomGate', True)
         text = runpy.run_path(str(HERE / 'surplus-model-keys-install.py'))['patch_node'](text)
         note('node.surplusModelKeys', True)
+        text = runpy.run_path(str(HERE / 'alignment-collapse-guard-install.py'))['patch_node'](text)
+        note('node.alignmentCollapseGuard', True)
+        text = runpy.run_path(str(HERE / 'media-fixes-install.py'))['patch_node'](text)
+        note('node.mediaFixes', True)
+        # 2026-12-11 owner: Vultr fixed GPU pod survives restarts (node/static-pod-hot.js, knob vf-static-pod.json).
+        text = runpy.run_path(str(HERE / 'static-pod-install.py'))['patch_node'](text)
+        note('node.staticPod', True)
         text = runpy.run_path(str(HERE / 'sfx-close-once-install.py'))['patch_node'](text)
         note('node.sfxCloseOnce', True)
         text = runpy.run_path(str(HERE / 'ffmpeg-default-timeout-install.py'))['patch_node'](text)
@@ -939,6 +956,12 @@ def node():
     note('node.realHeadroomGate', True)
     text = runpy.run_path(str(HERE / 'surplus-model-keys-install.py'))['patch_node'](text)
     note('node.surplusModelKeys', True)
+    text = runpy.run_path(str(HERE / 'alignment-collapse-guard-install.py'))['patch_node'](text)
+    note('node.alignmentCollapseGuard', True)
+    text = runpy.run_path(str(HERE / 'media-fixes-install.py'))['patch_node'](text)
+    note('node.mediaFixes', True)
+    text = runpy.run_path(str(HERE / 'static-pod-install.py'))['patch_node'](text)
+    note('node.staticPod', True)
     text = runpy.run_path(str(HERE / 'sfx-close-once-install.py'))['patch_node'](text)
     note('node.sfxCloseOnce', True)
     text = runpy.run_path(str(HERE / 'ffmpeg-default-timeout-install.py'))['patch_node'](text)
@@ -1054,6 +1077,13 @@ def ui():
     if patched != text:
         write(index, patched, crlf)
     note('ui.thumbnailDirections', True)
+    # 2026-12-11 (owner: "Will das auch in der ui sehen als vultr inkl concurrency usw"): GPU-pod panel
+    # (ui/vf-gpu-pods.js); reads GET /api/vf-custom/pods, hides itself while that route is missing.
+    text, crlf = read(index)
+    if '/assets/vf-gpu-pods.js' not in text and '</head>' in text:
+        text = text.replace('</head>', '    <script type="module" src="/assets/vf-gpu-pods.js?v=gp1"></script>\n</head>', 1)
+        write(index, text, crlf)
+    note('ui.gpuPods', '/assets/vf-gpu-pods.js' in read(index)[0])
 
 
 if __name__ == '__main__':

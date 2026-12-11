@@ -10,6 +10,9 @@ const CALLBACKS = new Map([
   ['()=>x($,{...L,signal:c})', 'composite-overlay'],
   ['()=>i(T,{signal:p})', 'composite-overlay'],
   ['()=>Ke(["-y","-i",U,"-filter:v","hflip","-c:v","libx264","-preset","fast","-crf","18","-an",W])', 'video-mirror'],
+  // 2026.12.08.13
+  ["()=>x($,{...B,signal:c})", 'composite-overlay'],
+  ["()=>Ye([\"-y\",\"-i\",J,\"-filter:v\",\"hflip\",\"-c:v\",\"libx264\",\"-preset\",\"fast\",\"-crf\",\"18\",\"-an\",X])", 'video-mirror'],
 ]);
 
 export function classifyHomeMediaCallback(callback) {

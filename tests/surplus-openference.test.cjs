@@ -11,17 +11,17 @@ const img = [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'd
 const settings = id => ({ ...M.EXTRA_DEFAULTS, ...(id === 'openference' ? { retries: 0, maxConcurrent: 5 } : {}) });
 
 test('v14: Runcrate goes first, then Openference, in front of ds1017, on Luna text and DeepSeek vision chains', () => {
-  assert.deepEqual(M.EXTRA_KEYS.slice(0, 6).map(k => k.id), ['cheapllm', 'vultr', 'runcrate', 'openference', 'vultrpaid', 'ds1017']);
+  assert.deepEqual(M.EXTRA_KEYS.slice(0, 8).map(k => k.id), ['cheapllm', 'vultr', 'runcrate', 'openference', 'freemodel', 'llmtr', 'vultrpaid', 'ds1017']);
   const text = M.withExtraKeyLegs([luna, cli], { has: () => true, settings });
-  assert.deepEqual(text.map(l => l.surplusKey || l.provider), ['cheapllm', 'vultr', 'runcrate', 'openference', 'vultrpaid', 'ds1017', 'cphydrogen', 'cpgemini38', 'numesflash', 'numesergo', 'third', 'tokenharbor', 'fourth', 'fifth', 'surplus', 'cli-proxy']);
+  assert.deepEqual(text.map(l => l.surplusKey || l.provider), ['cheapllm', 'vultr', 'runcrate', 'openference', 'freemodel', 'llmtr', 'vultrpaid', 'ds1017', 'cphydrogen', 'cpgemini38', 'numesflash', 'numesergo', 'third', 'tokenharbor', 'fourth', 'fifth', 'surplus', 'freepi', 'cli-proxy']);
   assert.equal(text[0].model, 'deepseek-v4.1-flash-1017');
   const vision = M.withExtraKeyLegs([deep, cli], { has: () => true, settings, pipeline: 'vision' });
   assert.deepEqual(vision.slice(0, 4).map(l => l.surplusKey), ['cheapllm', 'vultr', 'runcrate', 'openference']);
   const noRun = M.withExtraKeyLegs([luna, cli], { has: id => id !== 'runcrate' && id !== 'vultr' && id !== 'cheapllm', settings });
   assert.equal(noRun[0].surplusKey, 'openference', 'no CheapLLM/Vultr/Runcrate key file: Openference first');
-  const noKey = M.withExtraKeyLegs([luna, cli], { has: id => id !== 'openference' && id !== 'runcrate' && id !== 'cheapllm' && !id.startsWith('vultr'), settings });
+  const noKey = M.withExtraKeyLegs([luna, cli], { has: id => id !== 'openference' && id !== 'freemodel' && id !== 'llmtr' && id !== 'runcrate' && id !== 'cheapllm' && !id.startsWith('vultr'), settings });
   assert.equal(noKey[0].surplusKey, 'ds1017', 'no key files: no free legs');
-  const off = M.withExtraKeyLegs([luna, cli], { has: () => true, settings: id => ({ ...settings(id), enabled: id !== 'openference' && id !== 'runcrate' && id !== 'cheapllm' && !id.startsWith('vultr') }) });
+  const off = M.withExtraKeyLegs([luna, cli], { has: () => true, settings: id => ({ ...settings(id), enabled: id !== 'openference' && id !== 'freemodel' && id !== 'llmtr' && id !== 'runcrate' && id !== 'cheapllm' && !id.startsWith('vultr') }) });
   assert.equal(off[0].surplusKey, 'ds1017', 'knobs enabled false: no free legs');
 });
 
@@ -314,9 +314,9 @@ test('v19c: knob text:false keeps a leg on vision chains only (owner: free Vultr
 test('v19: Vultr free 1017 right after Openference, before the paid ds1017 leg, on text and vision chains; only the :free ID', async () => {
   const text = M.withExtraKeyLegs([luna, cli], { has: () => true, settings });
   const ids = text.map(l => l.surplusKey || l.provider);
-  assert.deepEqual(ids.slice(0, 6), ['cheapllm', 'vultr', 'runcrate', 'openference', 'vultrpaid', 'ds1017'], 'v19b: free Vultr first (owner); v20: CheapLLM in front');
+  assert.deepEqual(ids.slice(0, 8), ['cheapllm', 'vultr', 'runcrate', 'openference', 'freemodel', 'llmtr', 'vultrpaid', 'ds1017'], 'v19b: free Vultr first (owner); v20: CheapLLM in front');
   const vision = M.withExtraKeyLegs([deep, cli], { has: () => true, settings, pipeline: 'vision' });
-  assert.deepEqual(vision.slice(0, 6).map(l => l.surplusKey), ['cheapllm', 'vultr', 'runcrate', 'openference', 'vultrpaid', 'ds1017']);
+  assert.deepEqual(vision.slice(0, 7).map(l => l.surplusKey), ['cheapllm', 'vultr', 'runcrate', 'openference', 'freemodel', 'vultrpaid', 'ds1017'], 'v23: llmtr only on text chains');
   const paidOff = M.withExtraKeyLegs([luna, cli], { has: () => true, settings: id => ({ ...settings(id), enabled: id !== 'vultrpaid' }) });
   assert.ok(!paidOff.some(l => l.surplusKey === 'vultrpaid') && paidOff.some(l => l.surplusKey === 'vultr'), 'paid leg has its own off switch');
   assert.equal(M.EXTRA_KEYS.find(k => k.id === 'vultr').defaults.maxConcurrent, 4);

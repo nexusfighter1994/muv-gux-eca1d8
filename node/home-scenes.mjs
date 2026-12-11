@@ -1,5 +1,6 @@
 import previewStore from './scene-preview-store.cjs';
-export const SCENE_CALLBACK_HASH='d390afd09e1842a44a184d6445232fe520346071a25c7769148477e362a155b2';
+// 2026.12.08.13 (2026.11.27.14: d390afd09e1842a44a184d6445232fe520346071a25c7769148477e362a155b2; identical after renaming)
+export const SCENE_CALLBACK_HASH='e4564c8274e6e4382f256d5fbb261f5cb149797e58febfc33f9d4c155b7ef902';
 // Home gets the native analysis budget minus a reserve for the native fallback (server scenes
 // p95 36 s, max 85 s under full load, 2026-11-05). The former fixed 90 s cap timed out 5 of 8
 // Home attempts in the render phase, so their detection ran again on the saturated server.

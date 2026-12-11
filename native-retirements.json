@@ -1,17 +1,19 @@
 {
-  "release": "2026.11.27.14",
+  "release": "2026.12.08.13",
   "broll": {
     "functions": {
-      "kYt": "function kYt({best:e,durationSec:t,outputPath:r,creditAuthor:n,sourceWindow:o,verifyText:i}){return{best:e,durationSec:t,outputPath:r,creditAuthor:n,...o.extended||o.slowed?{window:{startSec:o.startSec,endSec:o.endSec}}:{},...o.slowed?{slow:o.slowFactor}:{},...i?{verify:vfs}:{}}}",
-      "TYt": "function TYt({segment:e,best:t,durationSec:r,outputPath:n,creditAuthor:o,textFilter:i}){let a=!EYt(e)&&!nao(e),s=yrt(t,r,{allowSlow:a}),c=!!i&&eao()&&!SZ(t),l=Number(e?.revision_no)>0&&!!e?.selected_revision_id||!!qN(e,\"b_roll_video\");return(c&&l?[!0,!1]:[c]).map(d=>kYt({best:t,durationSec:r,outputPath:n,creditAuthor:o,sourceWindow:s,verifyText:d}))}",
-      "brt": "function brt(e){if(!e||typeof e!=\"object\")return e;let t={...e};for(let r of Kps)delete t[r];return t}"
+      "$or": "function $or({best:e,durationSec:t,outputPath:r,creditAuthor:n,sourceWindow:o,verifyText:i}){return{best:e,durationSec:t,outputPath:r,creditAuthor:n,...o.extended||o.slowed?{window:{startSec:o.startSec,endSec:o.endSec}}:{},...o.slowed?{slow:o.slowFactor}:{},...i?{verify:MRs}:{}}}",
+      "Oor": "function Oor({segment:e,best:t,durationSec:r,outputPath:n,creditAuthor:o,textFilter:i}){let a=!Nor(e)&&!tAo(e),s=Wct(t,r,{allowSlow:a}),c=!!i&&Zyo()&&!Gct(t),l=Number(e?.revision_no)>0&&!!e?.selected_revision_id||!!S$(e,\"b_roll_video\");return(c&&l?[!0,!1]:[c]).map(d=>$or({best:t,durationSec:r,outputPath:n,creditAuthor:o,sourceWindow:s,verifyText:d}))}",
+      "zct": "function zct(e){if(!e||typeof e!=\"object\")return e;let t={...e};for(let r of uRs)delete t[r];return t}"
     },
     "needles": [
-      "Kps=[\"status\",\"output_path\",\"error\",\"attempt_count\",\"fallback_count\",\"provider_outputs_json\",\"started_at\",\"completed_at\",\"updated_at\",\"revision_no\",\"selected_revision_id\"]",
-      "input:kYt({best:te,durationSec:G,outputPath:O,creditAuthor:B,sourceWindow:re,verifyText:K})",
-      "operation:\"selected_source\",operationOrder:[\"selected_source\",\"final_video\"],input:N",
-      "A=Number(n.revision_no)||0,v=brt(n)",
-      "operation:\"selected_source\",operationOrder:R,input:{segment:brt(n),videoBrief:o,language:i"
+      "uRs=[\"status\",\"output_path\",\"error\",\"attempt_count\",\"fallback_count\",\"provider_outputs_json\",\"started_at\",\"completed_at\",\"updated_at\",\"revision_no\",\"selected_revision_id\"]",
+      "input:{...$or({best:se,durationSec:V,outputPath:z,creditAuthor:W,sourceWindow:le,verifyText:ce}),...b}",
+      "D={segment:w,...b,videoBrief:o,language:i,",
+      "operation:\"selected_source\",operationOrder:[\"selected_source\",\"final_video\"],input:D,validateOutput:",
+      "x=Number(n.revision_no)||0,w=zct(n)",
+      "operation:\"selected_source\",operationOrder:M,input:{segment:zct(n),videoBrief:o,language:i",
+      "Oor({segment:{...j,type:Q},best:K,durationSec:te,outputPath:ae,creditAuthor:re,textFilter:u.footageTextFilter??Fu()})).some(pe=>X.input_hash===Uw(pe))"
     ]
   },
   "retired": [

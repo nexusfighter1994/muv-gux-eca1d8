@@ -14,6 +14,13 @@ import timeouts from './home-load-timeouts.cjs';
 
 export function isHomeSiglipEmbedCallback(callback){
   return [
+    // 2026.12.08.13: shot scoring, thumbnail hint (now bounded by the hint ceiling and cancelled through its
+    // signal, so it has no fixed deadline to patch any more) and footage-reuse ranking (stock 120 s and the
+    // 240 s form of restart-pack-install.py).
+    "()=>N.runSeparate(\"siglip embed/rank\",m7t(),et=>F({query:t,...W?{extraQueries:[...Array.isArray(A)?A:[],r].filter(Boolean),negativeQueries:HTe(Grt,S)}:S?.lookAlikes?.length?{negativeQueries:HTe([],S)}:{},shots:he,deadlineTs:et,signal:R}))",
+    "()=>{let If=cS(xs);if(If<kc/10)throw new Error(\"no time left after the SigLIP queue\");return(a.embedAndRank||oB)({query:lt[0]||y,extraQueries:[...lt.slice(1),y].filter(Boolean),negativeQueries:HTe(Grt,g),shots:Qi.map(Ob=>({shot_id:Ob.index,start_sec:0,end_sec:0,duration_sec:0,thumbnail_url:Ob.thumbnailUrl})),deadlineTs:xs,downloadsDeadlineTs:Date.now()+Math.floor(If/2),markUnscored:!0,signal:fn.signal})}",
+    "()=>(a.embedAndRank||oB)({query:It,extraQueries:[...yr.slice(1),...vt,y].filter(Boolean),negativeQueries:HTe(he?Grt:[],g),shots:hi,deadlineTs:Date.now()+12e4})",
+    "()=>(a.embedAndRank||oB)({query:It,extraQueries:[...yr.slice(1),...vt,y].filter(Boolean),negativeQueries:HTe(he?Grt:[],g),shots:hi,deadlineTs:Date.now()+24e4})", // vf-custom:siglip-rank-deadlines-v1
     "()=>k.runSeparate(\"siglip embed/rank\",MQt(),Fe=>$({query:t,...G?{extraQueries:[...Array.isArray(y)?y:[],r].filter(Boolean),negativeQueries:NEe(tKe,w)}:w?.lookAlikes?.length?{negativeQueries:NEe([],w)}:{},shots:ie,deadlineTs:Fe,signal:I}))",
     "()=>(a.embedAndRank||DG)({query:Fe[0]||b,extraQueries:[...Fe.slice(1),b].filter(Boolean),negativeQueries:NEe(tKe,g),shots:ma.map(Pf=>({shot_id:Pf.index,start_sec:0,end_sec:0,duration_sec:0,thumbnail_url:Pf.thumbnailUrl})),deadlineTs:Date.now()+3e4})",
     "()=>(a.embedAndRank||DG)({query:Fe[0]||b,extraQueries:[...Fe.slice(1),b].filter(Boolean),negativeQueries:NEe(tKe,g),shots:ma.map(Pf=>({shot_id:Pf.index,start_sec:0,end_sec:0,duration_sec:0,thumbnail_url:Pf.thumbnailUrl})),deadlineTs:Date.now()+9e4})", // vf-custom:siglip-rank-deadlines-v1

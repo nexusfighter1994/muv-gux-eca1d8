@@ -4,8 +4,8 @@
 mods do, which secrets you create yourself (none are in this repository), install, runtime
 knobs, recommended Compose env vars and production lessons (state **2026-11-28**).
 
-Current server overlay: pinned to native VidForge **2026.11.27.14** (`Dockerfile` contract
-`vf-custom-52-20261128`). All server hotfixes and engine patches (through **2026-11-28**) are
+Current server overlay: pinned to native VidForge **2026.12.08.13** (`Dockerfile` contract
+`vf-custom-81-20261209`, see `RELEASE-20261209.md`). All server hotfixes and engine patches (through **2026-12-09**) are
 modularized as idempotent installers (`*-install.py`), Node modules (`node/`), FFlow hooks
 (`fflow/`), bin wrappers (`bin/`), and unit tests (`tests/`) so stock VidForge stays clean
 across updates.

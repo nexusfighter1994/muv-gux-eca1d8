@@ -1,0 +1,22 @@
+#!/bin/sh
+# vf-ffmpeg-shim-v1 (2026-12-10, owner: "Schau was du noch optimieren kannst ... schau direkt pro versuch ob es was bringt").
+# Installed as /usr/local/bin/ffmpeg (PATH finds it before /usr/bin/ffmpeg); calls by absolute path are untouched.
+# Each rule is switched on by a flag file in /data/runtime/vf-ffmpeg-shim.d/<rule> (present = on), so a rule can be
+# A/B-tested live without a restart. No flag directory = plain exec of /usr/bin/ffmpeg (no other work).
+#   cam-veryfast: camera-move / rendered-frame encodes (raw bgr24 frames from a pipe, libx264 -preset fast) use
+#                 -preset veryfast. Offline test 10.12.: -48 % CPU, file -8 %, SSIM 0.9947 vs fast (CRF unchanged).
+D=/data/runtime/vf-ffmpeg-shim.d
+[ -d "$D" ] || exec /usr/bin/ffmpeg "$@"
+if [ -e "$D/cam-veryfast" ]; then
+  raw=0
+  for a; do [ "$a" = "rawvideo" ] && raw=1; done
+  if [ "$raw" = 1 ]; then
+    n=$#; prev=""
+    for a; do
+      if [ "$prev" = "-preset" ] && [ "$a" = "fast" ]; then a="veryfast"; fi
+      set -- "$@" "$a"; prev=$a
+    done
+    shift "$n"
+  fi
+fi
+exec /usr/bin/ffmpeg "$@"

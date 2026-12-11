@@ -26,7 +26,9 @@ def _one(pattern, text, what):
 
 def names(text):
     # The chunk render loop calls exactly one worker per chunk ...
-    worker = _one(r'\(\)=>([\w$]+)\(\{ctx:\{\.\.\.e,checkAbort:b\},row:H,', text, 'chunk worker call')
+    # 2026.12.08 reads the row again per attempt (row:M.get(Q.id)) and wraps the call in its own LLM-circuit wait;
+    # 2026.11.27 passed the loop row (row:H).
+    worker = _one(r'\(\)=>([\w$]+)\(\{ctx:\{\.\.\.e,checkAbort:[\w$]+\},row:[\w$]+(?:\.get\([\w$]+\.id\))?,slug:', text, 'chunk worker call')
     # ... and that worker is one plain function of the module that reads its database handle from ctx.
     if len(re.findall(r'async function ' + re.escape(worker) + r'\(\{ctx:e,row:t,[^)]*\}\)\{let\{db:', text)) != 1:
         raise RuntimeError('chunk auth retry fingerprint missing or ambiguous: chunk worker definition')

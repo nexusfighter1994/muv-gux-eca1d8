@@ -27,8 +27,10 @@ def patch_node(text):
     prefix = text[text.rfind('async function ', 0, call.start()):call.start()]
     header = re.match(r'async function ' + ID + r'\(' + ID + r'\)\{let\{jobId:' + ID + r',priorResults:' + ID +
                       r',emit:(?P<emit>' + ID + r'),(?:setStageDetail:' + ID + r',)?checkAbort:(?P<abort>' + ID + r'),nowIso:', prefix)
+    # 2026.12.08 keeps alignment diagnostics next to the result: let X=W(T.words),Z,ee=ve=>{Z=ve},re,K=!1;try{re=...
     alignment = re.search(r'let ' + ID + r'=(?P<wordsfn>' + ID + r')\((?P<transcript>' + ID +
-                          r')\.words\),' + re.escape(call['aligned']) + r',' + ID + r'=!1;try\{' +
+                          r')\.words\),(?:' + ID + r',' + ID + r'=' + ID + r'=>\{' + ID + r'=' + ID + r'\},)?' +
+                          re.escape(call['aligned']) + r',' + ID + r'=!1;try\{' +
                           re.escape(call['aligned']) + r'=(?P<approx>' + ID + r')\?' + ID +
                           r'\(\{scriptChunks:(?P<chunks>' + ID + r'),durationSeconds:' + re.escape(call['duration']) +
                           r',language:(?P<language>' + ID + r')\}\):', prefix)

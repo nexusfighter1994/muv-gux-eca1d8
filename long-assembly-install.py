@@ -12,7 +12,8 @@ ARTIFACT_HASH_MARKER = '/* vf-custom:artifact-hash-cooperative-v2 */'
 def patch_final_artifact_hash(text):
     if ARTIFACT_HASH_MARKER in text:
         return text
-    names = re.findall(r'sha256:await ([\w$]+)\([\w$]+(?:,[\w$]+)?\),durationSec:', text)
+    # 2026.12.08 made the artifact hash optional per caller: sha256:o?await X(t,n):null (hash defaults to true).
+    names = re.findall(r'sha256:(?:[\w$]+\?)?await ([\w$]+)\([\w$]+(?:,[\w$]+)?\)(?::null)?,durationSec:', text)
     if len(names) != 1 or text.count('async function ' + names[0] + '(') != 1:
         raise RuntimeError('Reviewed final artifact hasher changed or ambiguous')
     name = names[0]
@@ -58,4 +59,14 @@ def patch_node(text):
         raise RuntimeError('Reviewed safe-join signature changed')
     replacement = original.replace(contract['oldGuard'], contract['newGuard'])
     text = text.replace(original, replacement)
-    return text + '\n' + MARKER + ';(()=>{SUn=__vfCustom.createLongSafeJoin(SUn,{probe:(a,o)=>Nn(a,o),run:(a,o)=>Je(a,o)});__vfCustom.report("longAssembly",true)})();\n'
+    # Native names come from the contract (2026.11.27.14: SUn/Nn/Je, 2026.12.08.13: L7n/mn/Ye).
+    join, probe, run = (contract.get('safeJoin', 'SUn'), contract.get('probe', 'Nn'), contract.get('run', 'Je'))
+    for name in (join, probe, run):
+        if not re.fullmatch(r'[\w$]+', name) or text.count('async function ' + name + '(') != 1:
+            raise RuntimeError('Reviewed long-assembly native name missing: ' + name)
+    if contract['safeSignature'] != 'async function %s({chunkPaths:e,targetPath:t,signal:r,run:n=%s,emit:o=()=>{}})' % (join, run):
+        raise RuntimeError('Long-assembly contract names disagree with its safe-join signature')
+    if ('probe:(a,o)=>%s(a,o)' % probe) not in contract['newGuard']:
+        raise RuntimeError('Long-assembly contract probe disagrees with its guard')
+    return (text + '\n' + MARKER + ';(()=>{%s=__vfCustom.createLongSafeJoin(%s,{probe:(a,o)=>%s(a,o),run:(a,o)=>%s(a,o)});'
+            '__vfCustom.report("longAssembly",true)})();\n' % (join, join, probe, run))

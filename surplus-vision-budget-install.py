@@ -1,6 +1,7 @@
 """Apply a model/effort/role-scoped output budget after native Surplus defaults."""
-ANCHOR = 'f.model=e.modelOverridden?s:$p,Number(f.max_tokens)>0||(f.max_tokens=nOo(o)),nde('
-PATCHED = ANCHOR.replace(',nde(', ',/* vf-custom:surplus-vision-budget-v1 */f.max_tokens=__vfCustom.surplusOutputBudget(e,o,r.pipelineId,f.max_tokens),nde(')
+# 2026.12.08.13 names (2026.11.27.14: $p, nOo, nde); the Surplus request builder is otherwise unchanged.
+ANCHOR = 'f.model=e.modelOverridden?s:af,Number(f.max_tokens)>0||(f.max_tokens=ZHo(o)),Phe('
+PATCHED = ANCHOR.replace(',Phe(', ',/* vf-custom:surplus-vision-budget-v1 */f.max_tokens=__vfCustom.surplusOutputBudget(e,o,r.pipelineId,f.max_tokens),Phe(')
 
 
 def patch_node(source):

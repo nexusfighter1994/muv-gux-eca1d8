@@ -1,62 +1,62 @@
 [
-  {
-    "family": "siglip",
-    "sha256": "0cf90af1d27274c87f6a291a8310ae464a37a249b8bbf30e2d172131224116aa",
-    "body": "()=>k.runSeparate(\"siglip embed/rank\",MQt(),Fe=>$({query:t,...G?{extraQueries:[...Array.isArray(y)?y:[],r].filter(Boolean),negativeQueries:NEe(tKe,w)}:w?.lookAlikes?.length?{negativeQueries:NEe([],w)}:{},shots:ie,deadlineTs:Fe,signal:I}))"
-  },
-  {
-    "family": "siglip",
-    "sha256": "63798aaa5d80346f16dcb8f14154941e6bfc05f59dc244b7adbb5852c4359c47",
-    "body": "()=>(a.embedAndRank||DG)({query:Fe[0]||b,extraQueries:[...Fe.slice(1),b].filter(Boolean),negativeQueries:NEe(tKe,g),shots:ma.map(Pf=>({shot_id:Pf.index,start_sec:0,end_sec:0,duration_sec:0,thumbnail_url:Pf.thumbnailUrl})),deadlineTs:Date.now()+9e4})"
-  },
-  {
-    "family": "siglip",
-    "sha256": "cf75e174c5825d751c29bdd6bb028e26a40b7eb523f7776f97b484a2d45c5578",
-    "body": "()=>(a.embedAndRank||DG)({query:Ze,extraQueries:[...wt.slice(1),...kt,b].filter(Boolean),negativeQueries:NEe(pe?tKe:[],g),shots:sr,deadlineTs:Date.now()+24e4})"
-  },
-  {
-    "family": "library-trim",
-    "sha256": "ac32a225de3826deb2b3a7992b170d48d1de70de8067eb3f391efbc32dcfefa0",
-    "body": "async()=>{let Eo=await CQt({sourceUrl:_n.entry.sourceUrl});return Rd({sourceUrl:Eo,localVideoUrl:Eo,videoFps:_n.entry.videoFps,startSec:_n.start_sec,endSec:_n.end_sec,targetPath:Dx.join(bo,`library-${_n.shot_id}.mp4`),deadlineTs:Date.now()+Op})}"
-  },
-  {
-    "family": "scenes",
-    "sha256": "d390afd09e1842a44a184d6445232fe520346071a25c7769148477e362a155b2",
-    "body": "()=>k.run(\"fflow scenes/detect\",async Fe=>{let ft=aie(),rt=await CQt({localPath:ee.localPath,sourceUrl:le}),kt=await N({sourceUrl:rt,localVideoUrl:rt,durationSec:o||ee.durationSec||0,...v?{minShotSec:HQt(o||ee.durationSec||0)}:{},deadlineTs:Fe,publishFile:q?(De,wt)=>q.publish(De,wt):void 0,signal:I,...ft?{includeThumbnailData:!0}:{}});return ft?{...kt,shots:await m3n(kt.shots)}:kt})"
-  },
-  {
-    "family": "normalize",
-    "sha256": "e25b826543703bcae30ad92809fd557b2c0e58b955bc781fa63ec87a2870b9a2",
-    "body": "()=>u([\"-y\",\"-i\",e,\"-vf\",h,\"-map\",\"0:v:0\",\"-map\",\"0:a?\",\"-c:v\",\"libx264\",...QN(),\"-pix_fmt\",\"yuv420p\",\"-r\",\"24\",\"-c:a\",\"aac\",\"-b:a\",\"192k\",\"-t\",p.toFixed(3),\"-movflags\",\"+faststart\",\"-f\",\"mp4\",t],{timeoutMs:18e4})"
-  },
-  {
-    "family": "normalize",
-    "sha256": "c8d5477bdfc59ecae1660ebcf1ca5564f6ae4aaf61c6de409889007c7990e688",
-    "body": "()=>s([\"-y\",\"-i\",e,\"-vf\",r,\"-map\",\"0:v:0\",\"-map\",\"0:a?\",\"-c:v\",\"libx264\",...QN(),\"-pix_fmt\",\"yuv420p\",\"-r\",\"24\",\"-c:a\",\"aac\",\"-b:a\",\"192k\",\"-t\",c.toFixed(3),\"-movflags\",\"+faststart\",t],{timeoutMs:18e4})"
-  },
-  {
-    "family": "camera",
-    "sha256": "fb2858b67a5c0c99ebb3e4a9a2ed37280a8403f949013217525ad5e674abec11",
-    "body": "async()=>{if(Fa()){await Rio({imagePath:t,durationSeconds:r,targetPath:f,motion:p});return}await prt({fflowClient:c,pollJobFn:l,imagePath:t,durationSeconds:r,targetPath:f,checkpoint:i,motion:p})}"
-  },
-  {
-    "family": "camera",
-    "sha256": "ab53c80c8395330e176ee06102c6dcef46ada40eab55058c0b5390c7db72a7be",
-    "body": "async()=>{let ce=te?ee:Z;if(Fa()){K=M,re&&(re={...re,reason:\"mock render\"}),await Rio({imagePath:I.localPath,durationSeconds:n.duration_sec,targetPath:ce,motion:K});return}let se=()=>prt({fflowClient:d,pollJobFn:p,imagePath:I.localPath,durationSeconds:n.duration_sec,targetPath:ce,checkpoint:null,motion:M});if(!U?.id){await prt({fflowClient:d,pollJobFn:p,imagePath:I.localPath,durationSeconds:n.duration_sec,targetPath:ce,checkpoint:X,motion:K});return}let ie=null;try{ie=await prt({fflowClient:d,pollJobFn:p,imagePath:I.localPath,durationSeconds:n.duration_sec,targetPath:ce,checkpoint:X,motion:W,treatmentPlan:U})}catch(pe){Me.warn({jobId:h,segmentId:n.id,treatment:U.id,error:String(pe?.message||pe).slice(0,200)},\"picture treatment render failed; rendering the plain motion\"),re={id:U.id,applied:!1,reason:`render failed: ${String(pe?.message||pe).slice(0,120)}`},i1.rmSync(ce,{force:!0}),K=M,await se();return}let ae=ie?.treatmentStatus;if(ae&&ae.treatment_applied===!1){Me.warn({jobId:h,segmentId:n.id,treatment:U.id,reason:ae.treatment_reason},\"fflow skipped the picture treatment; rendering the plain motion\"),re={id:U.id,applied:!1,reason:ae.treatment_reason||\"skipped by fflow\"},i1.rmSync(ce,{force:!0}),K=M,await se();return}re={id:U.id,applied:!0}}"
-  },
-  {
-    "family": "motion-opaque",
-    "sha256": "3e3b190dcf3169afe04e40d9a48f0e83c5beb857372c0d07b5d33d51c833e1a1",
-    "body": "async()=>{if(OU()){await kc(i,Math.max(Number(o)||.1,.1),{fps:W2e});return}let{stallMs:d,maxRuntimeMs:p}=kSt();await __vfMotion.render(t.render.bind(t),{jobId:r,licensedJobId:tI(),getScope:()=>OZ.getStore(),lane:U4(\"frameshift\"),checkAbort:()=>Ks.get(r)?.checkAbort?.(),isAborted:()=>e.isJobAborted(r),outerSignal:Rn(),duration:o},{compositionHtml:Y2e(n.html,o),assets:n.assets,fps:W2e,resolution:HJt,targetPath:i,workDir:a,timeoutMs:p,stallTimeoutMs:d,onProgress:qu().checkpointHeartbeat,onStatus:qu().checkpointHeartbeat,renderOnlyHtml:tXn(n.html)+Wrt(c,{pacing:l})+(s?sfo({fps:W2e}):\"\")||void 0,...u?.workers?{workers:u.workers}:{},...u?.quality?{quality:u.quality}:{}}).catch(f=>{throw i1s(r,f),f})}"
-  },
-  {
-    "family": "media",
-    "sha256": "1c5d444f93e63040988e9e4da98214e64781d9b3089936205a81122a5e5a7f52",
-    "body": "()=>Je([\"-y\",\"-i\",q,\"-filter:v\",\"hflip\",\"-c:v\",\"libx264\",\"-preset\",\"fast\",\"-crf\",\"18\",\"-an\",Y])"
-  },
-  {
-    "family": "motion-direct",
-    "sha256": "d693c19f0d1659389f88d547b9118249f6a49506687cf3143dde78df7afcc471",
-    "body": "()=>d.render({...h,targetPath:t,workDir:a,timeoutMs:Number(n.timeoutMs)||1200*1e3})"
-  }
+ {
+  "family": "siglip",
+  "sha256": "db9c3fee051ed0d7da082f3072f4c70dc7b1d5d511f98dd5730b572ce255817c",
+  "body": "()=>N.runSeparate(\"siglip embed/rank\",m7t(),et=>F({query:t,...W?{extraQueries:[...Array.isArray(A)?A:[],r].filter(Boolean),negativeQueries:HTe(Grt,S)}:S?.lookAlikes?.length?{negativeQueries:HTe([],S)}:{},shots:he,deadlineTs:et,signal:R}))"
+ },
+ {
+  "family": "siglip",
+  "sha256": "4a87e06ce1158a4d5d0f5dfbe6ff351b22d9547ae231d20f9ffdd68c4782cb53",
+  "body": "()=>{let If=cS(xs);if(If<kc/10)throw new Error(\"no time left after the SigLIP queue\");return(a.embedAndRank||oB)({query:lt[0]||y,extraQueries:[...lt.slice(1),y].filter(Boolean),negativeQueries:HTe(Grt,g),shots:Qi.map(Ob=>({shot_id:Ob.index,start_sec:0,end_sec:0,duration_sec:0,thumbnail_url:Ob.thumbnailUrl})),deadlineTs:xs,downloadsDeadlineTs:Date.now()+Math.floor(If/2),markUnscored:!0,signal:fn.signal})}"
+ },
+ {
+  "family": "siglip",
+  "sha256": "fa212a1ba80535a310852121e245cce72c6d7c2d65194bd7f45e1ea8fe7e613c",
+  "body": "()=>(a.embedAndRank||oB)({query:It,extraQueries:[...yr.slice(1),...vt,y].filter(Boolean),negativeQueries:HTe(he?Grt:[],g),shots:hi,deadlineTs:Date.now()+24e4})"
+ },
+ {
+  "family": "library-trim",
+  "sha256": "dfdc2bf146eda601bae2fa37aa36321fcc21d74e106f122d7670d327223c899f",
+  "body": "async()=>{let Un=await u7t({sourceUrl:qr.entry.sourceUrl});return Ls({sourceUrl:Un,localVideoUrl:Un,videoFps:qr.entry.videoFps,startSec:qr.start_sec,endSec:qr.end_sec,targetPath:Gw.join($n,`library-${qr.shot_id}.mp4`),deadlineTs:Date.now()+sf})}"
+ },
+ {
+  "family": "scenes",
+  "sha256": "e4564c8274e6e4382f256d5fbb261f5cb149797e58febfc33f9d4c155b7ef902",
+  "body": "()=>N.run(\"fflow scenes/detect\",async et=>{let it=Sce(),vt=await u7t({localPath:ae.localPath,sourceUrl:ne}),Vt=await O({sourceUrl:vt,localVideoUrl:vt,durationSec:o||ae.durationSec||0,...x?{minShotSec:T7t(o||ae.durationSec||0)}:{},deadlineTs:et,publishFile:Z?(yr,It)=>Z.publish(yr,It):void 0,signal:R,...it?{includeThumbnailData:!0}:{}});return it?{...Vt,shots:await mWn(Vt.shots)}:Vt})"
+ },
+ {
+  "family": "normalize",
+  "sha256": "c5aacf05c818989f5b22d3e9c144524447a178e8d0c7d8b851165a77c289c2f3",
+  "body": "()=>u([\"-y\",\"-i\",e,\"-vf\",h,\"-map\",\"0:v:0\",\"-map\",\"0:a?\",\"-c:v\",\"libx264\",...w$(),\"-pix_fmt\",\"yuv420p\",\"-r\",\"24\",\"-c:a\",\"aac\",\"-b:a\",\"192k\",\"-t\",p.toFixed(3),\"-movflags\",\"+faststart\",\"-f\",\"mp4\",t],{timeoutMs:18e4})"
+ },
+ {
+  "family": "normalize",
+  "sha256": "ddfee778486ee1617d3daf6ffdc05172afac4a95c455993b74b07d590f770672",
+  "body": "()=>s([\"-y\",\"-i\",e,\"-vf\",r,\"-map\",\"0:v:0\",\"-map\",\"0:a?\",\"-c:v\",\"libx264\",...w$(),\"-pix_fmt\",\"yuv420p\",\"-r\",\"24\",\"-c:a\",\"aac\",\"-b:a\",\"192k\",\"-t\",c.toFixed(3),\"-movflags\",\"+faststart\",t],{timeoutMs:18e4})"
+ },
+ {
+  "family": "camera",
+  "sha256": "08f0a85637fd1a4667ea1add34b546cc39aba850c9dc71deeb50405353fac5ef",
+  "body": "async()=>{if(Ea()){await Syo({imagePath:t,durationSeconds:r,targetPath:f,motion:p});return}await Uct({fflowClient:c,pollJobFn:l,imagePath:t,durationSeconds:r,targetPath:f,checkpoint:i,motion:p})}"
+ },
+ {
+  "family": "camera",
+  "sha256": "bd9901b1f50e7cc7074854b0fdee42237a52831c2a9abef89d11768bf7dab40b",
+  "body": "async()=>{let ce=K?re:ee;if(Ea()){te=$,ae&&(ae={...ae,reason:\"mock render\"}),await Syo({imagePath:I.localPath,durationSeconds:n.duration_sec,targetPath:ce,motion:te});return}let le=()=>Uct({fflowClient:d,pollJobFn:p,imagePath:I.localPath,durationSeconds:n.duration_sec,targetPath:ce,checkpoint:null,motion:$});if(!U?.id){await Uct({fflowClient:d,pollJobFn:p,imagePath:I.localPath,durationSeconds:n.duration_sec,targetPath:ce,checkpoint:Z,motion:te});return}let ne=null;try{ne=await Uct({fflowClient:d,pollJobFn:p,imagePath:I.localPath,durationSeconds:n.duration_sec,targetPath:ce,checkpoint:Z,motion:W,treatmentPlan:U})}catch(me){Ne.warn({jobId:h,segmentId:n.id,treatment:U.id,error:String(me?.message||me).slice(0,200)},\"picture treatment render failed; rendering the plain motion\"),ae={id:U.id,applied:!1,reason:`render failed: ${String(me?.message||me).slice(0,120)}`},MS.rmSync(ce,{force:!0}),te=$,await le();return}let pe=ne?.treatmentStatus;if(pe&&pe.treatment_applied===!1){Ne.warn({jobId:h,segmentId:n.id,treatment:U.id,reason:pe.treatment_reason},\"fflow skipped the picture treatment; rendering the plain motion\"),ae={id:U.id,applied:!1,reason:pe.treatment_reason||\"skipped by fflow\"},MS.rmSync(ce,{force:!0}),te=$,await le();return}ae={id:U.id,applied:!0}}"
+ },
+ {
+  "family": "motion-opaque",
+  "sha256": "76fe26fd2bda2a071112efd51fab4062c0f2687f058e1b00121088b43bc6590b",
+  "body": "async()=>{if(W8()){await Pc(i,Math.max(Number(o)||.1,.1),{fps:ONe});return}let{stallMs:d,maxRuntimeMs:p}=LNt();await __vfMotion.render(t.render.bind(t),{jobId:r,licensedJobId:jE(),getScope:()=>Mhe.getStore(),lane:mH(\"frameshift\"),checkAbort:()=>Js.get(r)?.checkAbort?.(),isAborted:()=>e.isJobAborted(r),outerSignal:Fn(),duration:o},{compositionHtml:FNe(n.html,o),assets:n.assets,fps:ONe,resolution:ocr,targetPath:i,workDir:a,timeoutMs:p,stallTimeoutMs:d,onProgress:ru().checkpointHeartbeat,onStatus:ru().checkpointHeartbeat,renderOnlyHtml:Glo(n.html)+Clt(c,{pacing:l,opening:!0})+Exo()+(s?ySo({fps:ONe}):\"\")||void 0,...u?.workers?{workers:u.workers}:{},...u?.quality?{quality:u.quality}:{}}).catch(f=>{throw N3s(r,f),f})}"
+ },
+ {
+  "family": "media",
+  "sha256": "6b1000b452e63ed062d2925bdd7c3a3b0405136ec963d6bf057c4dbc919c8cf3",
+  "body": "()=>Ye([\"-y\",\"-i\",J,\"-filter:v\",\"hflip\",\"-c:v\",\"libx264\",\"-preset\",\"fast\",\"-crf\",\"18\",\"-an\",X])"
+ },
+ {
+  "family": "motion-direct",
+  "sha256": "d693c19f0d1659389f88d547b9118249f6a49506687cf3143dde78df7afcc471",
+  "body": "()=>d.render({...h,targetPath:t,workDir:a,timeoutMs:Number(n.timeoutMs)||1200*1e3})"
+ }
 ]

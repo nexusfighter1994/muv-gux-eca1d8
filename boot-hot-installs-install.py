@@ -11,27 +11,52 @@ müssen ins build script"). Until now both had to be re-installed by hand after 
 The appended block is the tested hot code (claude-watch/rp/hot-frame-batch.js, hot-leaderboard-daily.js) with the same
 guards. It runs at module scope, polls every 2 s until the lazily initialized values exist and the sheet gate has bound
 mKe, then binds; a guard that fails leaves the stock path. Gives up after 60 min. State: globalThis.__vfBootHotInstalls.
-Names are those of the 2026.11.27.14 bundle (leaderboard-cache-install.py must run first: K$e carries its
-leaderboard-dirty-floor-v1 marker). Missing names stop the build here.
+The block is written with the names of the 2026.11.27.14 bundle and renamed to the current bundle's names at install
+time (NAMES below). leaderboard-cache-install.py must run first: the leaderboard function carries its
+leaderboard-dirty-floor-v1 marker. Missing names stop the build here.
 """
 import re
 
 MARKER = '/* vf-custom:boot-hot-installs-v1 */'
 
+# The names in NEEDED (<name>) and in BLOCK are those of the 2026.11.27.14 bundle (the test in
+# tests/boot-hot-installs.test.mjs runs BLOCK with these stand-ins). NAMES maps them to the current bundle
+# (2026.12.08.13; found with update-tools/jsnorm.py, every function identical after renaming).
+NAMES = {'Lx': 'Kf', 'mKe': 'int', 'Je': 'Ye', 'GQt': 'R7t', 'WQt': 'N7t', 'xZ': 'Q9', 'I2': 'eC', 'R2': 'tC',
+         'hKe': 'ont', 'J6n': 'h7n', 'K$e': 'VBe', 'Mht': 'yvt'}
+# A name may follow a spread ([...xZ]) but never a property dot (a.xZ).
+_NAME_RX = re.compile(r'(?:(?<=\.\.\.)|(?<![\w$.]))(?:' + '|'.join(re.escape(n) for n in sorted(NAMES, key=len, reverse=True)) + r')(?![\w$])')
+_LEFTOVER_RX = re.compile(r'(?<![\w$])(?:' + '|'.join(re.escape(n) for n in sorted(NAMES, key=len, reverse=True)) + r')(?![\w$])')
+
 NEEDED = {
-    'Lx': r'function Lx\(e,t,\{maxEdge:r=640\}=\{\}\)\{',
-    'mKe': r'function mKe\(e,t,r=\{\}\)\{',
-    'Je': r'function Je\(e,t=\{\}\)\{',
-    'GQt': r'function GQt\(e\)\{return`scale=min\(',
-    'WQt': r'function WQt\(e\)\{',
-    'xZ': r'(?<![\w$.])xZ=Object\.freeze\(\["-pix_fmt","yuvj420p","-strict","unofficial"\]\)',
-    'I2/R2': r'(?<![\w$.])I2=640,R2=360,',
-    'hKe': r'(?<![\w$.])hKe="FRAME_EXTRACT_EMPTY"',
-    'J6n': r'(?<![\w$.])J6n=\["0_0","640_0"',
-    'K$e': r'function K\$e\(\{fresh:e=!1\}=\{\}\)\{/\* vf-custom:leaderboard-dirty-floor-v1 \*/',
-    'Mht': r'(?<![\w$.])Mht=null,',
-    'sheetGate': r'installSheetBatch\(\{getSheet:\(\)=>mKe,setSheet:v=>\{mKe=v\}',
+    'Lx': r'function <Lx>\(e,t,\{maxEdge:r=640\}=\{\}\)\{',
+    'mKe': r'function <mKe>\(e,t,r=\{\}\)\{',
+    'Je': r'function <Je>\(e,t=\{\}\)\{',
+    'GQt': r'function <GQt>\(e\)\{return`scale=min\(',
+    'WQt': r'function <WQt>\(e\)\{',
+    'xZ': r'(?<![\w$.])<xZ>=Object\.freeze\(\["-pix_fmt","yuvj420p","-strict","unofficial"\]\)',
+    'I2/R2': r'(?<![\w$.])<I2>=640,<R2>=360,',
+    'hKe': r'(?<![\w$.])<hKe>="FRAME_EXTRACT_EMPTY"',
+    'J6n': r'(?<![\w$.])<J6n>=\["0_0","640_0"',
+    'K$e': r'function <K$e>\(\{fresh:e=!1\}=\{\}\)\{/\* vf-custom:leaderboard-dirty-floor-v1 \*/',
+    'Mht': r'(?<![\w$.])<Mht>=null,',
+    'sheetGate': r'installSheetBatch\(\{getSheet:\(\)=><mKe>,setSheet:v=>\{<mKe>=v\}',
 }
+
+
+def _needed(rx):
+    return re.sub(r'<([\w$]+)>', lambda m: re.escape(NAMES[m.group(1)]), rx)
+
+
+def current_block():
+    """BLOCK with the template names replaced by the current bundle's names."""
+    out = _NAME_RX.sub(lambda m: NAMES[m.group(0)], BLOCK)
+    # 2026-12-09: the first version of this rename skipped names behind a spread and left [...xZ] in the block.
+    left = sorted(set(m.group(0) for m in _LEFTOVER_RX.finditer(out)) - set(NAMES.values()))
+    if left:
+        raise RuntimeError('boot hot installs: template names left in the block: ' + ', '.join(left))
+    return out
+
 
 BLOCK = r'''
 /* vf-custom:boot-hot-installs-v1 */;(()=>{const G=globalThis;
@@ -85,10 +110,10 @@ def patch_node(text):
     if MARKER in text:
         return text
     for name, rx in NEEDED.items():
-        n = len(re.findall(rx, text))
+        n = len(re.findall(_needed(rx), text))
         if n != 1:
             raise RuntimeError(f'boot hot installs: {name} fingerprint missing or ambiguous ({n})')
-    return text.rstrip('\n') + '\n' + BLOCK.lstrip('\n')
+    return text.rstrip('\n') + '\n' + current_block().lstrip('\n')
 
 
 if __name__ == '__main__':

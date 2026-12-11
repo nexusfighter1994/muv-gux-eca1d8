@@ -1,9 +1,11 @@
 # VidForge Custom Layer Update Gate
 
-Current release: see `../RELEASE-20261024.md`. The current base digest is
-`sha256:4c26a7fe069c3b3b4b5898d0782890996ec1a0f1eb5e7abe4aa5a973704c58b3`,
-native health version `2026.10.22.12`, contract `vf-custom-41-20261023`.
-The gate requires 41 checks plus exact Home/SigLIP callback verification.
+Current release: see `../RELEASE-20261209.md`. The current base digest is
+`sha256:065a31662def3cb98bd06d20c5aff62fc431faf231fc0e89b9a589b267cac057`,
+native health version `2026.12.08.13`, contract `vf-custom-81-20261209`.
+The gate requires 81 checks plus exact Home/SigLIP/OCR callback verification.
+`jsnorm.py` (this directory) maps minified names between two upstream bundles; see the release notes for how
+it was used. The older release notes below are historical.
 Reviewed native FX directory protection
 replaces the retired marker injection. The older 34-hook release contract
 below documents the initial October 15 gate and is historical.

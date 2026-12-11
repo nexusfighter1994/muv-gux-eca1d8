@@ -6,6 +6,8 @@ import re
 def patch_node(text):
     marker='/* vf-custom:independent-home-queue-k5 */'
     if marker in text:return patch_direct(text)
+    if 'function dHo(e,{jobId:t,job:r,checkAbort:n,priority:o,resourceKey:i,taskClass:a,opKey:s,quality:c,signal:l,chunkId:u,segmentId:d,onWait:p})' in text:
+        return patch_20261208_node(text)
     if 'function Sqr(e,{jobId:t,job:r,checkAbort:n,priority:o,resourceKey:i,taskClass:a,opKey:s,quality:c,signal:l,chunkId:u,segmentId:d,onWait:p})' in text:
         return patch_20261127_node(text)
     if 'function hQr(e,{jobId:t,priority:r,resourceKey:n,opKey:o,quality:i,signal:s})' in text:
@@ -121,6 +123,79 @@ def patch_20261127_node(text):
                  'function O5i(e){let r=new Set;for(let t of[...e.waiters]){if(t.checkAbort&&r.has(t.checkAbort))continue;if(!hbe(e,t)&&t.checkAbort)r.add(t.checkAbort)}}')
     replace_once('onWait:n?.onWait})}finally{w()}let C=new AbortController,T={lane:',
                  'onWait:n?.onWait,homeKind:v.homeKind||null})}finally{w()}let C=new AbortController,T={lane:')
+    hook = patch_direct(home_hook())
+    hook = re.sub(r'\b(?:' + '|'.join(map(re.escape, bindings)) + r')\b',
+                  lambda m: bindings[m.group(0)], hook)
+    return text + '\n' + hook
+
+
+def patch_20261208_node(text):
+    """Adapt the reviewed 2026.12.08.13 scheduler without replacing its native logic.
+
+    Same hooks as patch_20261127_node; only the minified names moved (mapped with claude-watch/up/remap.py and
+    fncmp.py on 2026-12-09: waiter record, admission, release, claim, lane state, RAM estimate and native exec are
+    identical after renaming). The lane run function gained one statement before the wait loop (licence permit
+    before an llm/vision slot, VIDFORGE_PERMIT_BEFORE_AI_SLOT) that our hooks do not touch. The native SigLIP
+    embedder gained downloadsDeadlineTs and markUnscored.
+    """
+    def replace_once(old, new):
+        nonlocal text
+        if text.count(old) != 1:
+            raise RuntimeError('2026.12.08 Home hook fingerprint changed: ' + old[:100])
+        text = text.replace(old, new, 1)
+
+    bindings = {'Oe':'Oe', 'k7':'Wte', 'bJ':'Ohe', 'P4e':'Mhe', 'QCi':'Vhc', 'B4e':'gH',
+                't8r':'Nhe', 'co':'lo', 'oAt':'tNt', 'Q6r':'qKr', 'F4e':'sgt',
+                'cv':'N_', 'Iy':'Zm', 'F1n':'c7n'}
+    signatures = [
+        'function Wte({resourceKey:e,opKey:t=null,quality:r=null,jobId:n=null}={})',
+        'function Ohe(e){let t=aI.get(e);',
+        'function Vhc(e,t,r,{boosted:n=!1,oneOffPass:o=!1,finishingBoost:i=!1}={})',
+        'function gH(e,t,r,n=e,o=dgt(t),i=!1)',
+        'async function Nhe(e,t,r,n=e,o=!1,i=!1,a,s=!1)',
+        'function tNt(e,t,{timeoutMs:r=exe,signal:n,chunkIndex:o,onSpawn:i}={})',
+        'function qKr(){return process.env.VIDFORGE_FFMPEG_PATH||"ffmpeg"}',
+        'function Xnr(e){sgt=typeof e=="function"?e:null}',
+        'lo=C8e("fflow",T8e.fflow),Cc=C8e("clipvault",T8e.clipvault),Oh=C8e("search",T8e.search),Zm=C8e("siglip",T8e.siglip)',
+        'aI=new Map,R_=new Map,DDe=new Map,WQo=50,N_=new Map,',
+        'isJobAborted:Rmc',
+        'Q=await Mhe.run({jobId:e,lanes:B,leases:U},',
+    ]
+    for signature in signatures:
+        if text.count(signature) != 1:
+            raise RuntimeError('2026.12.08 native binding missing: ' + signature)
+    # One native use; the motion overlay hook (graphics-install, runs earlier) adds a second one.
+    if text.count('Oe.isJobAborted(') not in (1, 2):
+        raise RuntimeError('2026.12.08 scheduler object changed')
+    embed = re.findall(r'async function ([\w$]+)\(\{query:e,extraQueries:t=\[\],negativeQueries:r=\[\],shots:n,deadlineTs:o,downloadsDeadlineTs:i,markUnscored:a=!1,signal:s\}\)', text)
+    if len(embed) != 1:
+        raise RuntimeError('2026.12.08 native embedder changed')
+    bindings['F1n'] = embed[0]
+
+    head = 'function dHo(e,{jobId:t,job:r,checkAbort:n,priority:o,resourceKey:i,taskClass:a,opKey:s,quality:c,signal:l,chunkId:u,segmentId:d,onWait:p})'
+    replace_once(head, head.replace('onWait:p})', 'onWait:p,homeKind=null})'))
+    replace_once('quality:c,queuedAtMs:', 'quality:c,homeKind,queuedAtMs:')
+    replace_once('deadlineTs:vt,signal:it})}))),Zt=W?String(n||"")',
+                 'deadlineTs:vt,signal:it})}),{homeKind:"video-trim",operation:"fflow-video-trim",signal:it})),Zt=W?String(n||"")')
+    old_norm = 'c.toFixed(3),"-movflags","+faststart",t],{timeoutMs:18e4})),!0}async function Ybo('
+    replace_once(old_norm, 'c.toFixed(3),"-movflags","+faststart",t],{timeoutMs:18e4}),{homeKind:__vfCustom.canHomeNormalizeFilter(r)?"video-normalize":null,operation:"home-broll-normalize"}),!0}async function Ybo(')
+    replace_once('boosted:!!T?.boosted,oneOffPass:!!T?.oneOffPass,finishingBoost:!!T?.finishingBoost,cooldownProbe:!!T?.cooldownProbe',
+                 'boosted:T?.homeScope||!!T?.boosted,oneOffPass:!!T?.oneOffPass,finishingBoost:!!T?.finishingBoost,cooldownProbe:!!T?.cooldownProbe')
+    replace_once('D=sgt({lane:s,resourceKey:a,',
+                 'D=sgt({lane:s,resourceKey:k.boosted&&typeof k.boosted==="object"?"ffmpegHome":a,')
+    # The native code wraps D.run(()=>r(V)), hiding the callback string from the setSlotMeasurer classifiers
+    # (homeSiglip, homeOcr, homeCamera, homeDirect, homeLibraryTrim, homeScenes). Preserve exact callback identity.
+    replace_once('j=V=>D?D.run(()=>r(V)):r(V)',
+                 'j=V=>D?D.run(r.length===0?r:Object.assign(()=>r(V),{toString:()=>String(r),__vfOrigCb:r})):r(V)')
+    # Upstream perf bug (still present in 2026.12.08): the waiter sweep calls checkAbort() -> a fresh
+    # L.prepare("SELECT ...").get(e) per waiter (500+) per drain. Cache the statement + 150 ms TTL for
+    # status==="running" only (cancel/pause never cached) and dedupe the sweep per checkAbort.
+    replace_once('function V8o(e){return L.prepare("SELECT status, completed_at, updated_at FROM queue_jobs WHERE id = ?").get(e)??null}',
+                 'let _vfUmoStmt=null,_vfUmoCache=new Map;function V8o(e){let t=Date.now(),r=_vfUmoCache.get(e);if(r&&t-r.at<150)return r.v;let n=(_vfUmoStmt||(_vfUmoStmt=L.prepare("SELECT status, completed_at, updated_at FROM queue_jobs WHERE id = ?"))).get(e)??null;if(n?.status==="running"){_vfUmoCache.size>512&&_vfUmoCache.clear();_vfUmoCache.set(e,{at:t,v:n})}else _vfUmoCache.delete(e);return n}')
+    replace_once('function zhc(e){for(let t of[...e.waiters])NDe(e,t)}',
+                 'function zhc(e){let r=new Set;for(let t of[...e.waiters]){if(t.checkAbort&&r.has(t.checkAbort))continue;if(!NDe(e,t)&&t.checkAbort)r.add(t.checkAbort)}}')
+    replace_once('onWait:n?.onWait})}finally{S()}let C=new AbortController,k={lane:',
+                 'onWait:n?.onWait,homeKind:x.homeKind||null})}finally{S()}let C=new AbortController,k={lane:')
     hook = patch_direct(home_hook())
     hook = re.sub(r'\b(?:' + '|'.join(map(re.escape, bindings)) + r')\b',
                   lambda m: bindings[m.group(0)], hook)

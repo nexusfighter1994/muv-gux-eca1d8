@@ -8,7 +8,7 @@
 const fs = require('node:fs');
 const { AsyncLocalStorage } = require('node:async_hooks');
 
-const VERSION = 'surplus-model-keys-v20';
+const VERSION = 'surplus-model-keys-v23b';
 const FILE = '/data/runtime/surplus-deepseek-key';
 const MODELS = new Set(['deepseek-v4.1-flash']);
 const KEY = /^inf_[A-Za-z0-9]{16,128}$/;
@@ -111,6 +111,54 @@ const VULTR_PAID = Object.freeze({ url: VULTR.url, model: 'deepseek-v4.1-flash-1
 // shipped with vf-cheapllm.json "enabled": false; the hour-long 429 skips the leg for an hour.
 const CHEAPLLM = Object.freeze({ url: 'https://cheapllm.shop/v1/chat/completions', model: 'deepseek-v4.1-flash-1017',
   effort: Object.freeze({ none: 'low', minimal: 'low', low: 'low', medium: 'high', high: 'high', xhigh: 'high', max: 'high' }) });
+// v21 (2026-12-09, owner: "Bei freepi ... gibts auch gratis flash zwar nur das normale aber als fallback ists ok bis die
+// aufrufe aufgebraucht sind"): Freepi's API serves plain deepseek-v4.1-flash free (daily allowance per account, size set by
+// the server). OpenAI-compatible at inference.freepi.ai/v1 (base URL from Freepi's own API dashboard page), text + images,
+// json_schema; tested 09.12. on 5 text + 3 vision production calls: 8/8 valid, 1.4-18 s. It goes right after Token Harbor
+// (the other free plain-Flash leg), before the paid Surplus keys fourth/fifth. Freepi may put a sponsored suggestion into
+// the answer of API users without credits; the header x-ad-context: none switches that off (Freepi privacy policy), so
+// every request to that host gets it (fetch wrapper below; the app's request helper only sends Authorization).
+const FREEPI = Object.freeze({ url: 'https://inference.freepi.ai/v1/chat/completions', model: 'deepseek-v4.1-flash',
+  effort: Object.freeze({ none: 'low', minimal: 'low', low: 'low', medium: 'medium', high: 'high', xhigh: 'high', max: 'high' }) });
+const FREEPI_HOST = 'inference.freepi.ai';
+const freepiHeaderStats = { added: 0, installedAt: null };
+function withFreepiAdHeader(fetchImpl) {
+  if (typeof fetchImpl !== 'function' || fetchImpl.__vfFreepiAdHeader) return fetchImpl;
+  const wrapped = function (input, init) {
+    try {
+      const url = typeof input === 'string' ? input : (input instanceof URL ? input.href : input?.url);
+      if (typeof url === 'string' && new URL(url).hostname === FREEPI_HOST) {
+        const headers = new Headers(init?.headers || (typeof input === 'object' && input?.headers) || undefined);
+        headers.set('x-ad-context', 'none');
+        freepiHeaderStats.added += 1;
+        return Reflect.apply(fetchImpl, this, [input, { ...(init || {}), headers }]);
+      }
+    } catch { /* fall through to the plain call */ }
+    return Reflect.apply(fetchImpl, this, arguments);
+  };
+  wrapped.__vfFreepiAdHeader = true;
+  wrapped.original = fetchImpl;
+  return wrapped;
+}
+function installFreepiAdHeader(target = globalThis) {
+  if (typeof target?.fetch !== 'function' || target.fetch.__vfFreepiAdHeader) return false;
+  target.fetch = withFreepiAdHeader(target.fetch);
+  freepiHeaderStats.installedAt = new Date().toISOString();
+  return true;
+}
+// v22 (2026-12-09, owner: "Freemodel.in ... gratis modelle ... zwar nur 1 mio tokens aber gratis is gratis"): FreeModel's free
+// plan serves deepseek-v4.1-flash-1017 (text + images) with 1M plan tokens per 30 days, 60 requests/min (headers). Tested
+// 09.12. on 3 text + 2 vision production calls: 5/5 valid, 6-37 s. A free 1017 source, so it goes with the other free 1017
+// legs, right after Openference and before the billed 1017 legs. Allowance spent -> HTTP 402 -> the leg sleeps an hour.
+const FREEMODEL = Object.freeze({ url: 'https://freemodel.in/v1/chat/completions', model: 'deepseek-v4.1-flash-1017',
+  effort: Object.freeze({ none: 'low', minimal: 'low', low: 'low', medium: 'medium', high: 'high', xhigh: 'high', max: 'high' }) });
+// v23 (2026-12-10, owner: "llmtr.com ... key am desktop fuer muse 1.1 teste fuer text calls sollte gut sein nutzen wir das
+// free"): LLMTR serves meta/muse-ember-1.1-free free until 16.12.2026 10:00 TSI (OpenAI-compatible, https://llmtr.com/v1).
+// Tested 10.12. on 8 production text prompts: 7/7 valid (2-9 s); the 8th was refused with 400 "messages[0].content: content
+// is required" because that step sends an empty system message -> dropEmptySystem removes those for this endpoint. Text
+// chains only (owner: text calls), right after the free 1017 legs and before the billed ds1017 leg (free first).
+const LLMTR = Object.freeze({ url: 'https://llmtr.com/v1/chat/completions', model: 'meta/muse-ember-1.1-free', dropEmptySystem: true,
+  effort: Object.freeze({ none: 'minimal', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' }) });
 const EXTRA_KEYS = Object.freeze([
   Object.freeze({ id: 'cheapllm', file: '/data/runtime/cheapllm-key', knob: '/data/runtime/vf-cheapllm.json',
     model: 'deepseek-v4.1-flash-1017', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
@@ -127,6 +175,14 @@ const EXTRA_KEYS = Object.freeze([
     model: 'deepseek-v4.1-flash-1017', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
     // measured 07.12.: 5 of 8 parallel vision calls served, 3 got 429 "too many requests in progress" -> at most 5 in flight
     keyPattern: OPENFERENCE_KEY, endpoint: OPENFERENCE, defaults: Object.freeze({ retries: 0, maxConcurrent: 5 }) }),
+  Object.freeze({ id: 'freemodel', file: '/data/runtime/freemodel-key', knob: '/data/runtime/vf-freemodel.json',
+    model: 'deepseek-v4.1-flash-1017', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
+    keyPattern: OPENFERENCE_KEY, endpoint: FREEMODEL, defaults: Object.freeze({ retries: 0, maxConcurrent: 4 }) }),
+  Object.freeze({ id: 'llmtr', file: '/data/runtime/llmtr-key', knob: '/data/runtime/vf-llmtr.json',
+    // v23b: the leg must carry a model name the app's Surplus price gate knows ("muse-ember-1.1" was refused as
+    // cost_gate_ineligible before the request, 0 runs in 10 min); the request itself always goes out as meta/muse-ember-1.1-free
+    model: 'deepseek-v4.1-flash-1017', onlyIf: isLunaLeg,
+    keyPattern: OPENFERENCE_KEY, endpoint: LLMTR, defaults: Object.freeze({ retries: 0, maxConcurrent: 8 }) }),
   Object.freeze({ id: 'vultrpaid', file: '/data/runtime/vultr-key', knob: '/data/runtime/vf-vultrpaid.json',
     model: 'deepseek-v4.1-flash-1017', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
     keyPattern: OPENFERENCE_KEY, endpoint: VULTR_PAID, defaults: Object.freeze({ retries: 0, maxConcurrent: 8 }) }),
@@ -153,6 +209,10 @@ const EXTRA_KEYS = Object.freeze([
   Object.freeze({ id: 'tokenharbor', file: '/data/runtime/tokenharbor-key', knob: '/data/runtime/vf-tokenharbor.json',
     model: 'deepseek-v4.1-flash', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
     keyPattern: OPENFERENCE_KEY, endpoint: TOKENHARBOR, defaults: Object.freeze({ retries: 0, maxConcurrent: 10 }) }),
+  Object.freeze({ id: 'freepi', file: '/data/runtime/freepi-key', knob: '/data/runtime/vf-freepi.json',
+    model: 'deepseek-v4.1-flash', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
+    // v21b (owner: "freepi is ja nur normales flash nicht 1017 also das hinter surplus"): after the chain's last Surplus leg
+    keyPattern: OPENFERENCE_KEY, endpoint: FREEPI, afterSurplus: true, defaults: Object.freeze({ retries: 0, maxConcurrent: 4 }) }),
   Object.freeze({ id: 'fourth', file: '/data/runtime/surplus-fourth-key', knob: '/data/runtime/vf-surplus-fourth.json' }),
   Object.freeze({ id: 'fifth', file: '/data/runtime/surplus-fifth-key', knob: '/data/runtime/vf-surplus-fifth.json' }),
 ]);
@@ -245,6 +305,10 @@ const extraSettings = id => (id === SWAP.id ? readSwapKnob()
 // v13: the Openference request: its URL, key and model name; reasoning effort mapped to low/high/max
 function toEndpoint(args, endpoint, key) {
   const payload = { ...args.payload, model: endpoint.model };
+  // v23: some providers refuse a message with empty content (LLMTR: 400 "messages[0].content: content is required")
+  if (endpoint.dropEmptySystem && Array.isArray(payload.messages)) {
+    payload.messages = payload.messages.filter(m => !(m && m.role === 'system' && (m.content == null || (typeof m.content === 'string' && m.content.trim() === ''))));
+  }
   if (typeof payload.reasoning_effort === 'string') payload.reasoning_effort = endpoint.effort[payload.reasoning_effort] || 'high';
   return { ...args, url: endpoint.url, apiKey: key, payload };
 }
@@ -279,6 +343,8 @@ function quotaSkipMs(e, now = Date.now()) {
   const reset = /"resets_at"\s*:\s*"([^"]+)"/.exec(text);
   if (reset && Number.isFinite(Date.parse(reset[1]))) ms = Math.max(ms, Date.parse(reset[1]) - now);
   if (/insufficient_credits|free_model_requires_credits|token_limit_exceeded/i.test(text)) ms = Math.max(ms, 3600000);
+  // v22: a 402 does not heal in seconds (plan allowance or credit spent): sleep the leg an hour, then probe once
+  if (status === 402) ms = Math.max(ms, 3600000);
   return Math.min(ms, 6 * 3600000);
 }
 // v11: how often an OpenRouter attempt became a Surplus attempt on the sixth key, per step; and why it did not
@@ -353,6 +419,7 @@ function traceEnd(rec, error, sync = false) {
 
 function wrapSurplusRequest(original, { readKey = createKeyReader(), readThird = null, readExtra = null, scope = keyScope } = {}) {
   if (typeof original !== 'function') throw new TypeError('original must be a function');
+  try { installFreepiAdHeader(); } catch { /* v21: best effort; without it Freepi may add a sponsored line */ }
   if (original.__vfSurplusModelKeys === VERSION) return original;
   if (original.__vfSurplusModelKeys && typeof original.original === 'function') original = original.original;
   const stats = { version: VERSION, routed: 0, configuredRound: 0, missingKey: 0, ds1017: 0, third: 0, fourth: 0, fifth: 0 };
@@ -600,8 +667,8 @@ function wrapAttempt(original, { scope = keyScope, settings = extraSettings, wai
 // [DeepSeek(own key), ...] -> [DeepSeek(own key), DeepSeek(configured key), ...]: the copy follows the
 // last DeepSeek leg, i.e. it runs before the Luna fallback that withSurplusVisionFallback inserts there.
 // v3/v4: then the extra-key legs go in front of everything.
-function withConfiguredKeyRound(chain, { hasKey = () => sharedKey() !== null, hasRuncrate = null, hasTokenharbor = null, hasCphydrogen = null, hasCpgemini38 = null, hasNumesflash = null, hasNumesergo = null, hasVultr = null, hasVultrpaid = null, hasCheapllm = null, hasOpenference = null, hasDs1017 = null, hasThird = null, hasFourth = null, hasFifth = null, has = null, settings = extraSettings, pipeline = null } = {}) {
-  const given = { runcrate: hasRuncrate, tokenharbor: hasTokenharbor, cphydrogen: hasCphydrogen, cpgemini38: hasCpgemini38, numesflash: hasNumesflash, numesergo: hasNumesergo, vultr: hasVultr, vultrpaid: hasVultrpaid, cheapllm: hasCheapllm, openference: hasOpenference, ds1017: hasDs1017, third: hasThird, fourth: hasFourth, fifth: hasFifth };
+function withConfiguredKeyRound(chain, { hasKey = () => sharedKey() !== null, hasRuncrate = null, hasTokenharbor = null, hasCphydrogen = null, hasCpgemini38 = null, hasNumesflash = null, hasNumesergo = null, hasVultr = null, hasVultrpaid = null, hasCheapllm = null, hasFreepi = null, hasFreemodel = null, hasLlmtr = null, hasOpenference = null, hasDs1017 = null, hasThird = null, hasFourth = null, hasFifth = null, has = null, settings = extraSettings, pipeline = null } = {}) {
+  const given = { runcrate: hasRuncrate, tokenharbor: hasTokenharbor, cphydrogen: hasCphydrogen, cpgemini38: hasCpgemini38, numesflash: hasNumesflash, numesergo: hasNumesergo, vultr: hasVultr, vultrpaid: hasVultrpaid, cheapllm: hasCheapllm, freepi: hasFreepi, freemodel: hasFreemodel, llmtr: hasLlmtr, openference: hasOpenference, ds1017: hasDs1017, third: hasThird, fourth: hasFourth, fifth: hasFifth };
   const avail = has || (id => (given[id] ? given[id]() : extra.get(id)?.key() !== null));
   return withExtraKeyLegs(configuredRound(chain, hasKey), { has: avail, settings, pipeline });
 }
@@ -621,8 +688,8 @@ function withExtraKeyLegs(chain, { has = id => extra.get(id)?.key() !== null, se
     const first = chain.find(leg => leg?.provider === 'surplus');
     if (!first) return chain;
     const { surplusKey: _drop, priceGateBypass: _bypass, ...base } = first;
-    const legs = [];
-    for (const { id, model, onlyIf, visionOnly } of EXTRA_KEYS) {
+    const legs = [], tail = [];
+    for (const { id, model, onlyIf, visionOnly, afterSurplus } of EXTRA_KEYS) {
       if (onlyIf && !onlyIf(first)) continue;
       const forVision = Boolean(visionOnly && visionOnly(first));
       if (forVision && pipeline && pipeline !== 'vision') continue; // known text pipeline: no vision leg
@@ -635,9 +702,12 @@ function withExtraKeyLegs(chain, { has = id => extra.get(id)?.key() !== null, se
       extra.get(id).stats.legsAdded++;
       const leg = model ? { ...base, model, modelOverridden: true, surplusKey: id } : { ...base, surplusKey: id };
       if (forVision && pipeline !== 'vision') leg.surplusVisionOnly = true; // pipeline unknown: checked per request
-      legs.push(leg);
+      (afterSurplus ? tail : legs).push(leg);
     }
-    return legs.length ? [...legs, ...chain] : chain;
+    if (!legs.length && !tail.length) return chain;
+    // v21b: afterSurplus legs go right behind the chain's last Surplus leg (the native route), before the other providers
+    const lastSurplus = chain.findLastIndex(leg => leg?.provider === 'surplus');
+    return [...legs, ...chain.slice(0, lastSurplus + 1), ...tail, ...chain.slice(lastSurplus + 1)];
   } catch { return chain; }
 }
 
@@ -658,4 +728,5 @@ function wrapChainBuilder(original) {
 module.exports = { wrapSurplusRequest, wrapAttempt, withConfiguredKeyRound, withExtraKeyLegs, withThirdKeyLeg, wrapChainBuilder, createKeyReader,
   readExtraKnob, readThirdKnob, extraStats, thirdStats, keyScope, VERSION, FILE, MODELS, EXTRA_KEYS, EXTRA_DEFAULTS, withTokenFloor, requestTrace, TOKEN_FLOOR, marketDry, isMarketMiss, MARKET_SKIP_MS,
   THIRD, THIRD_FILE, THIRD_KNOB, THIRD_DEFAULTS, SWAP, SWAP_KINDS, SWAP_MODELS, SWAP_KEYS, SWAP_DEFAULTS, readSwapKnob, swapStats, hasVideoInput,
-  isTooLarge, shrinkImageMessages, OPENFERENCE, OPENFERENCE_KEY, RUNCRATE, TOKENHARBOR, CP_HYDROGEN, CP_GEMINI38, NUMES_FLASH, NUMES_ERGO, VULTR, VULTR_PAID, CHEAPLLM, toEndpoint, quotaSkipMs };
+  isTooLarge, shrinkImageMessages, OPENFERENCE, OPENFERENCE_KEY, RUNCRATE, TOKENHARBOR, CP_HYDROGEN, CP_GEMINI38, NUMES_FLASH, NUMES_ERGO, VULTR, VULTR_PAID, CHEAPLLM, toEndpoint, quotaSkipMs,
+  FREEPI, FREEPI_HOST, withFreepiAdHeader, installFreepiAdHeader, freepiHeaderStats, FREEMODEL, LLMTR };

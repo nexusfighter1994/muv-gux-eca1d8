@@ -96,8 +96,8 @@ export function spokenNumberCue(value, words) {
 // `placed`, every other label that waits for its word fades in over 0.3 s
 // (SPOKEN_TEXT_FADE_CSS) instead of popping. Text inside [data-vf-opening]
 // is never gated.
-export function installSpokenTextGates(root, words, match = spokenTextCue, splitWords = false, placed = null) {
-  const cache = new WeakMap();
+export function installSpokenTextGates(root, words, match = spokenTextCue, splitWords = false, placed = null, live = false) {
+  const cache = new WeakMap(), said = new WeakMap(), DIM = .3, PULSE = .45;
   const placedCue = el => { if (placed) for (let p = el; p && p !== root; p = p.parentElement) if (placed.has(p)) return placed.get(p); return null; };
   if (splitWords) {
     // HTML scenes may already split a title into animated character spans.
@@ -160,6 +160,23 @@ export function installSpokenTextGates(root, words, match = spokenTextCue, split
       const fixed = placedCue(el);
       let entry = fixed ? { text, cue:fixed } : cache.get(el);
       if (!entry || entry.text !== text) { entry = { text, cue:match(text, words) }; cache.set(el, entry); }
+      if (live && entry.cue && Number.isFinite(entry.cue.start)) {
+        // Live (custom animations): a label waiting for its word is a dim
+        // placeholder, never a hole; the word brings it up over 0.3 s and a
+        // short pulse marks the word, also on a label already on screen.
+        el.removeAttribute('data-vf-unspoken');
+        const at = entry.cue.start, level = seconds + 1e-7 < at ? DIM : at <= .05 ? 1 : Math.min(1, DIM + (1 - DIM) * (seconds - at) / .3);
+        if (level < 1) { el.setAttribute('data-vf-revealing', ''); el.style.setProperty('--vf-reveal', level.toFixed(3)); }
+        else if (el.hasAttribute('data-vf-revealing')) { el.removeAttribute('data-vf-revealing'); el.style.removeProperty('--vf-reveal'); }
+        let w = said.get(el);
+        if (!w || w.text !== text) { const cue = fixed ? match(text, words) : entry.cue; w = { text, at:cue && cue.start > .05 ? cue.start : null, block:getComputedStyle(el).display !== 'inline' }; said.set(el, w); }
+        if (w.block && w.at != null) {
+          const x = (seconds - w.at) / PULSE;
+          if (x > 0 && x < 1) el.style.scale = (1 + .06 * Math.sin(Math.PI * x)).toFixed(4);
+          else if (el.style.scale) el.style.removeProperty('scale');
+        }
+        continue;
+      }
       if (entry.cue && seconds + 1e-7 < entry.cue.start) {
         el.setAttribute('data-vf-unspoken', '');
         continue;
@@ -190,8 +207,8 @@ export function installSpokenTextGates(root, words, match = spokenTextCue, split
 // keep the designed order (halfway between moved neighbours, or after the last
 // one). Score bumps (plain-object tweens that rewrite a label) and reactions
 // that start as an entrance lands (stamp shake, ring burst) move with it.
-// Returns { placed: Map(label element -> { start }), report }, or null for a
-// timeline it cannot read. Self-contained: the page embeds its source.
+// Returns { placed: Map(label element -> { start, kind }), moved: Set(tween),
+// tied: Set(tween), report }, or null for a timeline it cannot read. Self-contained: the page embeds its source.
 // If speech pacing would leave every spoken label waiting over a second, keep
 // one opening beat at its authored time. Only that label and its shared box
 // lead the narration; later beats retain their computed speech timing.
@@ -373,24 +390,39 @@ export function retimeToSpeech(timeline, root, words, duration, match, opts = {}
       first.extra = 0; first.start = first.authored ?? .2; first.intro = true;
     }
   }
-  if (!opts.dry) {
+  // The tweens put onto a word (settleOpening leaves them on it).
+  const synced = new Set();
+  // Live (custom animation renders): nothing moves; every spoken label stays
+  // on its authored entrance as a dim placeholder and its word brings it up
+  // (installSpokenTextGates live), so a late word never leaves a hole.
+  if (!opts.dry && !opts.live) {
     for (const G of all) {
-      if (G.delta) for (const unit of G.all) unit.u.startTime(unit.u.startTime() + G.delta);
-      for (const L of G.labels) if (L.extra) for (const unit of L.units) unit.u.startTime(unit.u.startTime() + L.extra);
+      if (G.delta) for (const unit of G.all) { unit.u.startTime(unit.u.startTime() + G.delta); synced.add(unit.u); }
+      for (const L of G.labels) if (L.extra) for (const unit of L.units) { unit.u.startTime(unit.u.startTime() + L.extra); synced.add(unit.u); }
     }
     seek(0);
   }
-  const placed = new Map();
-  for (const L of labels) {
-    if (L.intro) { placed.set(L.el, { start:L.start, ...(L.authored == null ? { fade:true } : {}) }); continue; }
-    if (L.authored == null) continue;
-    if (L.group.mode === 'pinned') { const word = L.cue && L.state !== 'later' ? L.cue.start : -Infinity; placed.set(L.el, { start:Math.max(L.authored, Math.min(word, L.turnEnd - .8)) }); continue; }
-    if (L.group.mode === 'drop' || L.state === 'later') placed.set(L.el, { start:Infinity });
-    else if (L.state === 'said') placed.set(L.el, { start:0 });
-    else if (L.state === 'spoken') placed.set(L.el, { start:Math.min(L.start, L.cue.start) });
-  }
   const mode = L => L.intro ? 'intro' : L.group.mode === 'pinned' ? 'pinned' : L.group.mode === 'drop' || L.state === 'later' ? 'drop' : L.authored == null ? 'static' : L.extra || L.group.delta ? (L.group.mode === 'follow' ? 'follow' : 'moved') : 'kept';
-  return { placed, report:{ duration:D, labels:labels.map(L => ({ text:L.text.slice(0, 60), cue:L.cue ? { start:L.cue.start, end:L.cue.end } : null, authored:L.authored, start:L.start ?? null, mode:mode(L) })) } };
+  const placed = new Map();
+  if (opts.live) for (const L of labels) {
+    if (!L.cue) continue;
+    if (L.group.mode === 'pinned' && L.authored != null && L.state !== 'later') placed.set(L.el, { start:Math.max(L.authored, Math.min(L.cue.start, L.turnEnd - .8)), kind:'pinned' });
+    else if (L.state === 'later' || L.state === 'said') placed.set(L.el, { start:-1, kind:L.state });
+    else placed.set(L.el, { start:L.cue.start, kind:'word' });
+  }
+  else for (const L of labels) {
+    if (L.intro) { placed.set(L.el, { start:L.start, kind:'intro', ...(L.authored == null ? { fade:true } : {}) }); continue; }
+    if (L.authored == null) continue;
+    if (L.group.mode === 'pinned') { const word = L.cue && L.state !== 'later' ? L.cue.start : -Infinity; placed.set(L.el, { start:Math.max(L.authored, Math.min(word, L.turnEnd - .8)), kind:'pinned' }); continue; }
+    if (L.group.mode === 'drop' || L.state === 'later') placed.set(L.el, { start:Infinity, kind:'drop' });
+    else if (L.state === 'said') placed.set(L.el, { start:0, kind:mode(L) });
+    else if (L.state === 'spoken') placed.set(L.el, { start:Math.min(L.start, L.cue.start), kind:mode(L) });
+  }
+  // Tweens of every label said in this clip (moved onto its word, kept on it,
+  // or pinned to its turn) and of its group: sceneLife never spreads them.
+  const tied = new Set(synced);
+  for (const L of labels) if (L.cue && (opts.live || (L.state !== 'later' && mode(L) !== 'drop'))) for (const unit of [...L.units, ...L.group.units]) tied.add(unit.u);
+  return { placed, moved:synced, tied, report:{ duration:D, labels:labels.map(L => ({ text:L.text.slice(0, 60), cue:L.cue ? { start:L.cue.start, end:L.cue.end } : null, authored:L.authored, start:L.start ?? null, mode:mode(L) })) } };
 }
 
 export const SPOKEN_TEXT_CSS = '[data-vf-unspoken]{visibility:hidden!important}';

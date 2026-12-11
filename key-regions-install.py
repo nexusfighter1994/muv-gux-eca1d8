@@ -1,56 +1,30 @@
 """Key-region scan speed-up (2026-12-02, owner: back to yesterday's segment numbers overnight).
 
-The bundle's enclosed-key-region scan (minified MVn in 2026.11.27) runs on the API main thread after every Replicate
-background removal, 3x per transparent asset, 0.1-2.3 s each: 38 % of the main thread at 21:02Z. This installer
-rebinds it to __vfCustom.wrapKeyRegions (node/key-regions-fast.cjs: bit-identical results, ~3.4x faster, duplicate
-call skipped). It goes right behind the drain-throttle hook (drain-throttle-install.py must be in place first).
-Fingerprint: the scan's body with its helper names normalized must hash to SCAN_SHA, the region filler (CKa) to
-FILL_SHA, and the distance helper must be Math.hypot. The constants are passed as a getter (lazy module init) and
-checked against the expected values at the first call; on any mismatch every call goes to the original.
+The bundle's enclosed-key-region scan (minified MVn in 2026.11.27, Bio in 2026.12.08) runs on the API main thread after
+every Replicate background removal, 3x per transparent asset, 0.1-2.3 s each: 38 % of the main thread at 21:02Z. This
+installer rebinds it to __vfCustom.wrapKeyRegions (node/key-regions-fast.cjs: bit-identical results, ~3.4x faster,
+duplicate call skipped). It goes right behind the drain-throttle hook (drain-throttle-install.py must be in place first).
+Fingerprint: the scan's body and the region filler, each with all minified names normalised (update-tools/jsnorm.py),
+must hash to SCAN_SHA / FILL_SHA, and the distance helper must be Math.hypot. The constants are passed as a getter (lazy
+module init) and checked against the expected values at the first call; on any mismatch every call goes to the original.
+
+2026-12-09: the fingerprint no longer depends on the minifier's local variable names (2026.12.08.13 renamed them while
+the code stayed the same); both releases give the same hashes.
 """
-import hashlib
 import re
+import runpy
+from pathlib import Path
 
 MARKER = '/* vf-custom:key-regions-fast-v1 */'
 AFTER = 'catch(e){__vfCustom.report("drainThrottle",false,String(e))}'
 ID = r'[\w$]+'
 SCAN_HEAD = r'function (' + ID + r')\(\{data:e,width:t,height:r,channels:n,key:o,includeMask:i=!1\}\)\{let a=Math\.max\(1,t\*r\)'
-# Names normalized; from the 2026.11.27 bundle (python3 key-regions-install.py <bundle> prints them).
-SCAN_SHA = '736189e681a83f78'
-FILL_SHA = 'cfbbf3bfc7227366'
+# sha256[:16] of the normalised function text; identical for the 2026.11.27.14 and 2026.12.08.13 bundles
+# (python3 key-regions-install.py <bundle> prints them).
+SCAN_SHA = 'ddc9ac9eebd8f13b'
+FILL_SHA = 'a188b2ec9d6cc9e7'
 
-
-def _func_text(text, start):
-    # from 'function' at start to its closing brace (parameter list may hold destructuring braces)
-    k = text.index('(', start)
-    depth = 0
-    while True:
-        c = text[k]
-        if c == '(':
-            depth += 1
-        elif c == ')':
-            depth -= 1
-            if depth == 0:
-                break
-        k += 1
-    b = text.index('{', k)
-    depth = 0
-    e = b
-    while True:
-        c = text[e]
-        if c == '{':
-            depth += 1
-        elif c == '}':
-            depth -= 1
-            if depth == 0:
-                return text[start:e + 1]
-        e += 1
-
-
-def _norm_sha(src, names):
-    for i, n in enumerate(sorted(names, key=len, reverse=True)):
-        src = re.sub(r'(?<![\w$.])' + re.escape(n) + r'(?![\w$])', f'__N{i}__', src)
-    return hashlib.sha256(src.encode()).hexdigest()[:16]
+_JSNORM = runpy.run_path(str(Path(__file__).with_name('update-tools') / 'jsnorm.py'))
 
 
 def names(text):
@@ -58,15 +32,20 @@ def names(text):
     if len(heads) != 1:
         raise RuntimeError(f'key regions fingerprint missing or ambiguous ({len(heads)}): scan head')
     scan = heads[0].group(1)
-    body = _func_text(text, heads[0].start())
-    m = re.search(r'C\+=(' + ID + r')\(\{candidate:l,data:e,channels:n,', body)
+    body = _JSNORM['function_text'](text, heads[0].start())
+    # e (data), t (width), n (channels), o (key) are parameter names pinned by SCAN_HEAD; every other name is free.
+    m = re.search(ID + r'\+=(' + ID + r')\(\{candidate:' + ID + r',data:e,channels:n,', body)
     fill = m and m.group(1)
-    m = re.search(r'if\(e\[k\+3\]>=(' + ID + r')\)\{let I=T%t', body)
-    lae = m and m.group(1)
-    m = re.search(r'if\(e\[k\+3\]>=(' + ID + r')\)\{let I=e\[k\],R=e\[k\+1\],N=e\[k\+2\],\$=(' + ID + r')\(I,R,N,o\)', body)
-    xw, dist = (m.group(1), m.group(2)) if m else (None, None)
-    m = re.search(r'\(\$<=(' + ID + r')\|\|\$<=(' + ID + r')&&D>=(' + ID + r')&&F<=(' + ID + r')\)&&\(l\[T\]=1\)', body)
-    rvn, ska, kka, tka = m.groups() if m else (None,) * 4
+    m = re.search(r'if\(e\[(' + ID + r')\+3\]>=(' + ID + r')\)\{let ' + ID + r'=' + ID + r'%t', body)
+    lae = m and m.group(2)
+    m = re.search(r'if\(e\[(' + ID + r')\+3\]>=(' + ID + r')\)\{let (' + ID + r')=e\[\1\],(' + ID + r')=e\[\1\+1\],(' + ID
+                  + r')=e\[\1\+2\],(' + ID + r')=(' + ID + r')\(\3,\4,\5,o\)', body)
+    xw, dist, d = (m.group(2), m.group(7), m.group(6)) if m else (None, None, None)
+    rvn = ska = kka = tka = None
+    if d:
+        m = re.search(r'\(' + re.escape(d) + r'<=(' + ID + r')\|\|' + re.escape(d) + r'<=(' + ID + r')&&' + ID + r'>=(' + ID
+                      + r')&&' + ID + r'<=(' + ID + r')\)&&\(' + ID + r'\[' + ID + r'\]=1\)', body)
+        rvn, ska, kka, tka = m.groups() if m else (None,) * 4
     got = dict(scan=scan, fill=fill, lae=lae, xW=xw, dist=dist, RVn=rvn, SKa=ska, kKa=kka, TKa=tka)
     if not all(got.values()):
         raise RuntimeError(f'key regions fingerprint mismatch: names {got}')
@@ -76,10 +55,9 @@ def names(text):
     fill_starts = [m.start() for m in re.finditer(r'function ' + re.escape(fill) + r'\(\{candidate:e,data:t,', text)]
     if len(fill_starts) != 1:
         raise RuntimeError('key regions fingerprint missing: region filler')
-    fill_body = _func_text(text, fill_starts[0])
-    norm = [scan, fill, lae, xw, dist, rvn, ska, kka, tka]
-    got['scanSha'] = _norm_sha(body, norm)
-    got['fillSha'] = _norm_sha(fill_body, norm)
+    fill_body = _JSNORM['function_text'](text, fill_starts[0])
+    got['scanSha'] = _JSNORM['normalised_sha'](body)
+    got['fillSha'] = _JSNORM['normalised_sha'](fill_body)
     return got
 
 

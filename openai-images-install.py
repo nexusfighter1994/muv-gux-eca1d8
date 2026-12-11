@@ -1,4 +1,10 @@
 """Reviewed thin native Images/Settings hooks; no app import or credential material."""
+# 2026.12.08.13 names. Changes against 2026.11.27.14 (claude-watch/up/contracts_remap.py, objcmp.py, defs.py):
+#  - image routes (contract tE): new option excludeRetiredAi33pro (AI33 Pro image API retired upstream);
+#  - thumbnail generation (contract kFn): every catch rethrows xr(error) first (waiting-for-LLM retry signal),
+#    mirrored in THUMBNAIL_BRANCH;
+#  - image generate(): routes are filtered for retired providers before the loop; both patch points unchanged.
+#  DFn, i1n, ECs and gLt are identical after renaming.
 import hashlib
 import json
 from pathlib import Path
@@ -18,37 +24,37 @@ SETUP = r'''
 import __vfOpenAIImagesModule from './vf-custom/openai-images.cjs';
 ;(()=>{
  const id='openaiImages',model='gpt-image-2',enabled=()=>__vfCustom.modEnabled('openaiImages');
- const credentialAccess=lt;
- lt=function(name,...args){return name===id&&!enabled()?null:credentialAccess.call(this,name,...args)};
- Object.assign(lt,credentialAccess);
- if(!u_t.includes(id))u_t.push(id);
+ const credentialAccess=ct;
+ ct=function(name,...args){return name===id&&!enabled()?null:credentialAccess.call(this,name,...args)};
+ Object.assign(ct,credentialAccess);
+ if(!hCt.includes(id))hCt.push(id);
  for(const lane of ['images','refedits','thumbnails']){
-  if(!f4[lane].includes(id))f4[lane].splice(f4[lane].indexOf('cliProxy')+1,0,id);
-  if(!qOi[lane].includes(id))qOi[lane].push(id);
+  if(!s3[lane].includes(id))s3[lane].splice(s3[lane].indexOf('cliProxy')+1,0,id);
+  if(!o9i[lane].includes(id))o9i[lane].push(id);
  }
- if(!f4.thumbnails.includes('openlux'))f4.thumbnails.splice(f4.thumbnails.indexOf(id)+1,0,'openlux');
- if(!qOi.thumbnails.includes('openlux'))qOi.thumbnails.push('openlux');
- l_=Object.freeze({...l_,[id]:Object.freeze({model})});
- F6r=Object.freeze({...F6r,[id]:Object.freeze({model})});
- HC=Object.freeze({...HC,[id]:Object.freeze({model}),openlux:Object.freeze({model})});
- xdr={...xdr,[id]:'OpenAI Images (direct)'};
- wdr={...wdr,[id]:{
-  complete:Du,
-  request:c=>({url:'https://api.openai.com/v1/models/gpt-image-2',headers:xd(c.apiKey)}),
-  inspect:data=>data?.id===model?Rl():$o('unexpected_response','OpenAI did not confirm gpt-image-2 access.')
+ if(!s3.thumbnails.includes('openlux'))s3.thumbnails.splice(s3.thumbnails.indexOf(id)+1,0,'openlux');
+ if(!o9i.thumbnails.includes('openlux'))o9i.thumbnails.push('openlux');
+ kE=Object.freeze({...kE,[id]:Object.freeze({model})});
+ JWr=Object.freeze({...JWr,[id]:Object.freeze({model})});
+ kR=Object.freeze({...kR,[id]:Object.freeze({model}),openlux:Object.freeze({model})});
+ nvr={...nvr,[id]:'OpenAI Images (direct)'};
+ ovr={...ovr,[id]:{
+  complete:ku,
+  request:c=>({url:'https://api.openai.com/v1/models/gpt-image-2',headers:nd(c.apiKey)}),
+  inspect:data=>data?.id===model?pl():Po('unexpected_response','OpenAI did not confirm gpt-image-2 access.')
  }};
- const dependencies={enabled,getCredential:(name,lane)=>lt(name,{pipelineId:lane}),
-  order:(lane,rows)=>BS(lane,rows,Dd()),readModel:(lane,name)=>dO(ab(),lane,name).model,
+ const dependencies={enabled,getCredential:(name,lane)=>ct(name,{pipelineId:lane}),
+  order:(lane,rows)=>dT(lane,rows,op()),readModel:(lane,name)=>ZD(cy(),lane,name).model,
   openluxEnabled:()=>__vfCustom.modEnabled('thumbnailOpenlux')};
- const render=__vfOpenAIImagesModule.createOpenAIImagesRenderer({request:QDa,download:Ir,recordUsage:Mr,emit:Rt});
+ const render=__vfOpenAIImagesModule.createOpenAIImagesRenderer({request:eGa,download:$r,recordUsage:Fr,emit:St});
  globalThis.__vfOpenAIImages={enabled,render,thumbnailRouting:true};
- FE=__vfOpenAIImagesModule.wrapImageRoutes(FE,dependencies);
- WFa=__vfOpenAIImagesModule.wrapThumbnailRoutes(WFa,dependencies);
- const checkModel=T6r;
- T6r=(lane,key,value)=>['images','refedits','thumbnails'].includes(lane)&&key.split('.').some(p=>p.split('#')[0]===id)&&value.model&&value.model!==model
+ nS=__vfOpenAIImagesModule.wrapImageRoutes(nS,dependencies);
+ iWa=__vfOpenAIImagesModule.wrapThumbnailRoutes(iWa,dependencies);
+ const checkModel=QWr;
+ QWr=(lane,key,value)=>['images','refedits','thumbnails'].includes(lane)&&key.split('.').some(p=>p.split('#')[0]===id)&&value.model&&value.model!==model
   ?`${key}.model must be ${model}`:checkModel(lane,key,value);
- const transparentModel=RBn;
- RBn=route=>route?.provider===id?model:transparentModel(route);
+ const transparentModel=$qn;
+ $qn=route=>route?.provider===id?model:transparentModel(route);
  __vfCustom.report('openaiImages',true);
 })();
 '''
@@ -56,30 +62,30 @@ import __vfOpenAIImagesModule from './vf-custom/openai-images.cjs';
 THUMBNAIL_BRANCH = r'''
 if(m.provider==='openaiImages'||m.provider==='openlux'){
  try{
-  await x2.generate({prompt:`${e}${xYn}`,aspectRatio:'16:9',referenceImagePaths:t?[t]:[],destPath:r,jobId:n,variant:'high',
+  await G2.generate({prompt:`${e}${Tso}`,aspectRatio:'16:9',referenceImagePaths:t?[t]:[],destPath:r,jobId:n,variant:'high',
    outputFormat:/\.jpe?g$/i.test(r)?'jpeg':'png',routesOverride:[m],maxPromptRewrites:0,
    usageMeta:{category:'thumbnails',operation:c}});
-  const crop=await JZe(r);
+  const crop=await Vit(r);
   s?.({step:'thumbnails',message:`Thumbnail completed on ${m.provider} (${m.model}).`,data:{provider:m.provider,model:m.model,widescreenCrop:crop?.cropped===true}});
   return{targetPath:r,sourceUrl:null,provider:m.provider,model:m.model};
  }catch(error){
-  if(error?.noFallback===true||wa(error,{jobId:n,scheduler:$e}))throw error;
+  if(xr(error)||error?.noFallback===true||Bi(error,{jobId:n,scheduler:Oe}))throw error;
   l.push({provider:m.provider,model:m.model,error});
  }
  continue;
 }
 '''
 
-EDIT = r'''async function $es({prompt:e,refImageLocalPath:t,targetPath:r,jobId:n,deps:o,emit:i}){
+EDIT = r'''async function Ebs({prompt:e,refImageLocalPath:t,targetPath:r,jobId:n,deps:o,emit:i}){
  if(typeof o?.editImage==='function')return o.editImage({prompt:e,refImageLocalPath:t,targetPath:r,jobId:n});
- return Fo()?RYn({targetPath:r}):UGt({prompt:e,refImageLocalPath:t,targetPath:r,jobId:n,kieAvailable:!!lt('kieai',{pipelineId:'thumbnails'})?.apiKey,
+ return Do()?Fso({targetPath:r}):VZt({prompt:e,refImageLocalPath:t,targetPath:r,jobId:n,kieAvailable:!!ct('kieai',{pipelineId:'thumbnails'})?.apiKey,
   referenceUploads:{},emit:i,operation:'thumbnail-edit'});
 }'''
 
-TRANSPARENT = r'''async function xjt({prompt:e,model:t=c_,aspectRatio:r='16:9',variant:n='low',referenceImagePaths:o=[],referenceImageUrls:i=[],destPath:a,jobId:s=null,usageMeta:c={}}){
- const routes=FE(t,{referenceImagePaths:o,referenceImageUrls:i}).map(route=>({...route,model:RBn(route)})).filter(route=>route.model);
- if(!routes.length)throw new ke({code:'not_configured',provider:'image',message:'No configured route supports native transparency',noRetry:true});
- return x2.generate({prompt:Noe(e),model:routes[0].model,variant:n,aspectRatio:r,background:'transparent',outputFormat:'png',destPath:a,jobId:s,usageMeta:c,
+TRANSPARENT = r'''async function QGt({prompt:e,model:t=SE,aspectRatio:r='16:9',variant:n='low',referenceImagePaths:o=[],referenceImageUrls:i=[],destPath:a,jobId:s=null,usageMeta:c={}}){
+ const routes=nS(t,{referenceImagePaths:o,referenceImageUrls:i}).map(route=>({...route,model:$qn(route)})).filter(route=>route.model);
+ if(!routes.length)throw new Re({code:'not_configured',provider:'image',message:'No configured route supports native transparency',noRetry:true});
+ return G2.generate({prompt:Xse(e),model:routes[0].model,variant:n,aspectRatio:r,background:'transparent',outputFormat:'png',destPath:a,jobId:s,usageMeta:c,
   referenceImagePaths:o,referenceImageUrls:i,routesOverride:routes,maxPromptRewrites:0});
 }'''
 
@@ -101,8 +107,8 @@ def patch_node(text):
     text = replace_once(text, original, amended, 'thumbnail generation')
     text = replace_once(text, contracts['ECs']['source'], EDIT, 'thumbnail editing')
     text = replace_once(text, contracts['gLt']['source'], TRANSPARENT, 'transparent routing')
-    text = replace_once(text, '["openlux","surplus","fastgen","kieai","69labs"].includes(W.provider)', '["openlux","surplus","fastgen","kieai","69labs","openaiImages"].includes(W.provider)', 'image route dispatch')
-    text = replace_once(text, 'usageMeta:Y});X?.model', 'usageMeta:Y,variant:n,background:i,outputFormat:a});X?.model', 'image output contract')
+    text = replace_once(text, '["openlux","surplus","fastgen","kieai","69labs"].includes(G.provider)', '["openlux","surplus","fastgen","kieai","69labs","openaiImages"].includes(G.provider)', 'image route dispatch')
+    text = replace_once(text, 'usageMeta:Z});re?.model', 'usageMeta:Z,variant:n,background:i,outputFormat:a});re?.model', 'image output contract')
     return text + '\n' + SETUP
 
 def patch_ui(text):

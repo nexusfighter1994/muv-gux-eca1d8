@@ -1,33 +1,36 @@
 import crypto from 'node:crypto';
-const stockSha='b97d19b5e9f8344624b498ba4bba7a4d3a5a8e311143f1cd327473ced8b3f5fe';
+// 2026-12-09: re-anchored for upstream 2026.12.08.13 (was 2026.11.27.14). Names mapped with claude-watch/up/remap.py +
+// boundary.py; the opaque render region gained `opening:!0` and one more render-only snippet in renderOnlyHtml (computed on
+// the server and passed through), the overlay region is identical after renaming.
+const stockSha='b69cbe28680b15cb7151e5ed36e9f78e2e33c0c075652adae29215023a3e85af';
 const hash=value=>crypto.createHash('sha256').update(value).digest('hex');
 const leaseAnchors=[
-  "function tI(){return fQr.getStore()?.jobId||null}",
-  "function U4(e){return e===\"fflow\"?\"ffmpeg\":h5i.has(e)?\"render\":e}",
-  "Rn=()=>MCr.getStore()",
-  "OZ=new hqr",
-  "Ks=new Map",
-  "isJobAborted:b3i",
-  "function b3i(e){return wg.has(e)}",
-  "T={lane:s,jobId:e,job:c,scoring:s===\"vision\"||v.scoring===!0,checkAbort:u,resourceKey:a,priority:E,boosted:!!S?.boosted,oneOffPass:!!S?.oneOffPass,finishingBoost:!!S?.finishingBoost,cooldownProbe:!!S?.cooldownProbe,opKey:v.segmentType||null,quality:v.quality||null,signal:AbortSignal.any([p,Rn(),C.signal].filter(Boolean)),controller:C,closed:!1,chunkId:v.chunkId,segmentId:v.segmentId,parked:!1,released:!1}",
-  "W=await OZ.run({jobId:e,lanes:M,leases:B},"
+  "function jE(){return uKr.getStore()?.jobId||null}",
+  "function mH(e){return e===\"fflow\"?\"ffmpeg\":Shc.has(e)?\"render\":e}",
+  "Fn=()=>jBr.getStore()",
+  "Mhe=new tHo",
+  "Js=new Map",
+  "isJobAborted:Rmc",
+  "function Rmc(e){return yb.has(e)}",
+  "k={lane:s,jobId:e,job:c,scoring:s===\"vision\"||x.scoring===!0,checkAbort:u,resourceKey:a,priority:E,boosted:!!T?.boosted,oneOffPass:!!T?.oneOffPass,finishingBoost:!!T?.finishingBoost,cooldownProbe:!!T?.cooldownProbe,opKey:x.segmentType||null,quality:x.quality||null,signal:AbortSignal.any([p,Fn(),C.signal].filter(Boolean)),controller:C,closed:!1,chunkId:x.chunkId,segmentId:x.segmentId,parked:!1,released:!1}",
+  "Q=await Mhe.run({jobId:e,lanes:B,leases:U},"
 ];
 const boundaries=[
-  {start:'async function rho(',end:"function i1s(",
-    sha:'b7c0aae4a0c7a881698c4375602652ba8258d2b2e7e1f4e424a61eb99b4a9f26',
-    from:'await t.render({compositionHtml:Y2e(n.html,o)',
-    to:'await __vfMotion.render(t.render.bind(t),{jobId:r,licensedJobId:tI(),getScope:()=>OZ.getStore(),lane:U4("frameshift"),checkAbort:()=>Ks.get(r)?.checkAbort?.(),isAborted:()=>e.isJobAborted(r),outerSignal:Rn(),duration:o},{compositionHtml:Y2e(n.html,o)'},
-  {start:'async function GSe(',end:"function iXn(",
-    sha:'a8da78e80265d4b002a79af5007649667ff234c0933faa0a5d46253edd8b97a0',
-    from:'await e.frameshift.render({compositionHtml:rXn(t)',
-    to:'await __vfMotion.renderOverlay(e.frameshift.render.bind(e.frameshift),{kind:"frameshift-alpha-v1",jobId:OZ.getStore()?.jobId,licensedJobId:tI(),getLicensedJobId:()=>tI(),getScope:()=>OZ.getStore(),lane:U4("frameshift"),checkAbort:()=>Ks.get(OZ.getStore()?.jobId)?.checkAbort?.(),isAborted:()=>$e.isJobAborted(OZ.getStore()?.jobId),outerSignal:Rn()},{compositionHtml:rXn(t)'},
+  {start:'async function XSo(',end:"function N3s(",
+    sha:'d5f534568c07b2261fa692f7c73a64bc20233114ac91f5282ff2c035709e6d05',
+    from:'await t.render({compositionHtml:FNe(n.html,o)',
+    to:'await __vfMotion.render(t.render.bind(t),{jobId:r,licensedJobId:jE(),getScope:()=>Mhe.getStore(),lane:mH("frameshift"),checkAbort:()=>Js.get(r)?.checkAbort?.(),isAborted:()=>e.isJobAborted(r),outerSignal:Fn(),duration:o},{compositionHtml:FNe(n.html,o)'},
+  {start:'async function $Ie(',end:"function Xlo(",
+    sha:'ddf74f60b05bdd057249093e22240481f3ded20961032622e44a7815190356bb',
+    from:'await e.frameshift.render({compositionHtml:Wlo(t)',
+    to:'await __vfMotion.renderOverlay(e.frameshift.render.bind(e.frameshift),{kind:"frameshift-alpha-v1",jobId:Mhe.getStore()?.jobId,licensedJobId:jE(),getLicensedJobId:()=>jE(),getScope:()=>Mhe.getStore(),lane:mH("frameshift"),checkAbort:()=>Js.get(Mhe.getStore()?.jobId)?.checkAbort?.(),isAborted:()=>Oe.isJobAborted(Mhe.getStore()?.jobId),outerSignal:Fn()},{compositionHtml:Wlo(t)'},
 ];
 
 export function patchBundle(source,modulePath){
   if(typeof source!=='string'||typeof modulePath!=='string'||!modulePath)throw Error('native boundary changed');
   for(const anchor of leaseAnchors){
     if(source.split(anchor).length===2)continue;
-    const owned=anchor.replace('boosted:!!S?.boosted,','boosted:S?.homeScope||!!S?.boosted,');
+    const owned=anchor.replace('boosted:!!T?.boosted,','boosted:T?.homeScope||!!T?.boosted,');
     if(owned!==anchor&&source.split(anchor).length===1&&source.split(owned).length===2
       &&source.split('/* vf-custom:independent-home-queue-k5 */').length===2)continue;
     throw Error('native lease anchors changed: '+anchor);

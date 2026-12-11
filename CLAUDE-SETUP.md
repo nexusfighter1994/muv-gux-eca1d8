@@ -27,8 +27,8 @@ addresses or licenses. Placeholders such as `YOUR.SERVER.IP`, `server_ed25519` a
 - **Server overlay ("vf-custom")** for the self-hosted VidForge app. It is installed into a
   stock VidForge Docker image at build time (`Dockerfile` + `apply.py`). The stock code only
   gets thin, fingerprinted hooks; our logic lives in `node/`, `fflow/`, `python/`, `ui/`.
-  - Pinned upstream base: `afflicted9436/tayzu31t3@sha256:387e39fc0ebcdc4324d46322cc1cec7d5bf9241c8c11c44eb2bf532cee8b5338`
-    (native version `2026.11.27.14`, hook contract `vf-custom-52-20261128`).
+  - Pinned upstream base: `afflicted9436/tayzu31t3@sha256:065a31662def3cb98bd06d20c5aff62fc431faf231fc0e89b9a589b267cac057`
+    (native version `2026.12.08.13`, hook contract `vf-custom-81-20261209`; update notes in `RELEASE-20261209.md`).
   - All modules and engine installers (through 2026-11-28) live in `vf-custom` (`apply.py`,
     `Dockerfile`, `*-install.py`, `node/`, `fflow/`, `bin/`, `tests/`).
 - **Optional Home PC offload**: a Windows PC with an NVIDIA GPU, connected to the server through
@@ -156,6 +156,9 @@ Write them as uid 10001, mode 644, via a temp file plus rename.
 | `vf-long-video-cap.json` | max 5 long videos (>= 8000 words) at once | Short videos keep the free slots |
 | `vf-thumbnail-guard.json` | `{"enabled":true,"maxEdits":2,"cropShift":true,"paidFallback":false,"native16x9":true}` | `native16x9`: the direct OpenAI image route asks thumbnails for 1536x864 instead of 1536x1024 + centre crop (retries once with 1536x1024 if OpenAI refuses the size). Rest: | Vision check per finished thumbnail for cut-off text, wrong text and AI errors; fixes only those (crop shift inside the uncropped image, then free CLI-proxy edits), keeps a fix only if a re-check finds fewer defects. `paidFallback` lets edits use billed image routes; `maxEdits: 0` = report only |
 | `/custom` scheduling: earlyPhasePriority | on (default) | Videos before segment rendering go first |
+| `vf-media-fixes.json` (media-fixes-v1) | all on | Fish Audio TTS waits and retries transient errors (15/30/60 s, then 120 s, max 6 h; 4xx fails at once); Openlux gpt-image-2.5/2.6 joins the native-alpha path with transparent PNG; primary matte model lucataco/remove-bg, Bria stays the fallback |
+| `vf-static-pod.json` (static-pod-v1, optional) | `{"enabled":true,"host":"<ip>","slots":16,"renderTimeoutFactor":4,"reenableRender":true,"reenableMin":15}` | A fixed GPU server running the stock pod image is used like a RunPod pod (see Lessons 2026-12, "Fixed GPU pod"); key file `vf-static-pod.key` (0600) |
+| `vf-ffmpeg-shim.d/<rule>` flag files | `cam-veryfast` present | `bin/ffmpeg-shim.sh` (installed as `/usr/local/bin/ffmpeg`): camera-move renders from raw frames use x264 `veryfast` instead of `fast` (-48 % CPU per video second, same quality gate) |
 
 Server ffmpeg lane: 16 on a 16-core server. Lowering it made everything slower; when things
 time out under load, raise timeouts instead of lowering parallelism.
@@ -226,10 +229,18 @@ script in `/opt/aufsetzen/claude-watch/`). Runs every minute on the server, so i
 
 ## 9. Updating to a new upstream VidForge release
 
-Read `update-tools/README.md`. In short: pin the new digest, build, every hook must pass; for
+Read `update-tools/README.md` and the last `RELEASE-*.md` (worked example: `RELEASE-20261209.md`, with the
+old -> new name map). In short: pin the new digest, build, every hook must pass; for
 changed upstream code write a reviewed adapter and tests; then the normal test, backup and
 deploy steps. Taking an upstream release always means a rebuild and a container recreate,
 never a hot change.
+
+The upstream bundle is minified again for every release, so most failures are only renamed identifiers.
+`update-tools/jsnorm.py find <new bundle> '<old snippet>'` prints the counterpart of an old snippet in the new
+bundle and the renames; two functions are the same code when their `normalise()` texts are equal. Run
+`apply.py` on the new stock image in a throwaway container without network until it passes, then the three
+verifiers (`verify-siglip-callbacks.mjs`, `verify-home-callbacks.mjs`, `verify-home-ocr.cjs`): modules that
+recognise native callbacks by exact source text do not fail at build time on their own.
 
 ---
 
@@ -308,6 +319,25 @@ list and private folder path to your setup before the first use.
   accepts failed jobs: cancel the stuck video and queue it again as a new video (reuse + submit).
 - **"Waiting for free memory" is often lane order.** Lanes serve the videos closest to completion first; a
   very long video can hold most ffmpeg slots for hours. Check lane waiters before touching RAM settings.
+- **Booked cost is not billed cost.** The bundle books Bria's price (0.018 $) also for matte calls that failed
+  before a prediction existed (provider throttling at < 5 $ credit): one day showed 48 $ booked, 6 $ real.
+  Count only `usage_records` rows with a `predictionId`.
+- **Test every optimization for 5-10 min, keep only what wins.** Of 16 tries only the ffmpeg shim
+  (`cam-veryfast`), excluding the Home work folders from the virus scanner and switching 3D scenes to fitting
+  channels helped; faster x264 presets elsewhere grew files (+73 %) or cost CPU, loosening the RAM gate did
+  nothing while the CPU was full.
+- **Fixed GPU pod (static-pod-v1).** Any GPU server can run the stock RunPod pod image and be used as a pod:
+  `node/static-pod-hot.js` maps pod ids `vultr*` to `http://<host>:8000-8002`, answers the RunPod REST calls for
+  them, lets exactly that host pass the app's HTTPS-only outbound check, and boots the pod through the stock
+  readiness check; `static-pod-install.py` evaluates the same file at start (fingerprints stop the build if bundle
+  names change). Lessons: start the container with `--runtime nvidia -e NVIDIA_VISIBLE_DEVICES=all` (`--gpus all`
+  mounted no NVENC library; the host also needed `libnvidia-encode-<driver>`); firewall the pod to your server's
+  IP; the app holds each pod slot ~1 min of its own time, so raise `slots` (6 -> 16 took the pod from 5 to 60
+  jobs/min); a slow pod CPU makes long renders time out and the app then switches render off - give pod renders a
+  longer deadline (`renderTimeoutFactor`) instead; set `rescueFair:false` in `vf-runpod-pool.json` or renders
+  waiting for a pod render slot that is off block every other pod call; run a cost guard as a service that deletes
+  the server before the prepaid credit is gone. The `/assets/vf-gpu-pods.js` panel shows pods, slots, jobs/min
+  and the credit left.
 
 ---
 

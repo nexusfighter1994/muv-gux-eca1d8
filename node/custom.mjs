@@ -873,7 +873,25 @@ function orderConfiguredChain(chain, route, pipeline) {
 export const surplusFirstStats = { moved: 0, kept: 0, inserted: 0 };
 // DeepSeek legs get one more round on the configured Surplus key before the Luna fallback
 // (surplus-model-keys.cjs); applied to every chain that passes this hook, scorer routes included.
+// 10.12.2026 (owner: "Die 3d calls ... auf cli proxy stellen ... 6.2 terra ... medium oder 6.1"): the 3D roles run in the
+// stock route threeDScenes. When its configured order starts with cliProxy, the cli-proxy leg the stock put first stays
+// first; Surplus-first and the free key legs apply only to the rest of the chain (they used to push Surplus in front).
+const THREE_D_ROUTES = new Set(['threeDWorldPlanner', 'threeDSceneWriter', 'threeDStyleAnalyzer']);
+export const threeDCliFirstStats = { kept: 0, keptCapped: 0 };
+function threeDCliFirst(chain, route) {
+  if (!Array.isArray(chain) || chain.length < 2 || chain[0]?.provider !== 'cli-proxy') return false;
+  const settings = routingSettings();
+  if (settings?.routingOrder?.threeDScenes?.[0] !== 'cliProxy') return false;
+  if (route) return THREE_D_ROUTES.has(route);
+  // effort-capped chains reach surplusKeyRound without the route: recognise the configured 3D model on the lead leg
+  const model = settings?.routingModels?.threeDScenes?.cliProxy?.model;
+  return typeof model === 'string' && model !== '' && chain[0].model === model;
+}
 export function surplusFirst(chain, route, video, pipeline) {
+  if (threeDCliFirst(chain, route)) {
+    threeDCliFirstStats.kept += 1;
+    return [chain[0], ...surplusModelKeys.withConfiguredKeyRound(surplusFirstChain(chain.slice(1), route, video, pipeline), { pipeline: pipeline || null })];
+  }
   // 25.11. v7: the pipeline decides whether a DeepSeek-first chain gets the 1017 vision leg (only 'vision')
   return surplusModelKeys.withConfiguredKeyRound(surplusFirstChain(chain, route, video, pipeline), { pipeline: pipeline || null });
 }
@@ -883,7 +901,10 @@ export function surplusFirst(chain, route, video, pipeline) {
 // stock built it; only the extra key legs go in front (same as every other chain).
 export function surplusKeyRound(chain) {
   if (!modEnabled('surplusRouting')) return chain;
-  try { return surplusModelKeys.withConfiguredKeyRound(chain); } catch { return chain; }
+  try {
+    if (threeDCliFirst(chain, null)) { threeDCliFirstStats.keptCapped += 1; return [chain[0], ...surplusModelKeys.withConfiguredKeyRound(chain.slice(1))]; }
+    return surplusModelKeys.withConfiguredKeyRound(chain);
+  } catch { return chain; }
 }
 // 25.11. (owner: "Die ki rechenstufe kannst aber ruhig erhöhen dadurch steigt auch qualität"): the fast preset caps the
 // LLM effort per route (llm.effortCaps, mostly low/medium). Knob /data/runtime/vf-effort-cap-raise.json

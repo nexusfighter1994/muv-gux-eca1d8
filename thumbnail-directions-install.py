@@ -29,9 +29,11 @@ def names(text):
                      r'hookFrameReference:i=null,scopeId:a="thumbnails",outDir:s=null,persistEach:c=!0\}\)'
                      r'\{let\{jobId:l,emit:u,updateFields:d,setStageDetail:p,checkAbort:f,db:h,nowIso:m\}=e,g=e\.deps\|\|\{\},',
                      text, 'set generator head')
+    # g (deps), t (intake) and l (jobId) are pinned by the generator head above; the other locals are the minifier's
+    # (2026.12.08 swapped the description/title names).
     sched, writer = _one(r'execute:async\(\)=>typeof g\?\.thumbnailPromptWriter=="function"\?await g\.thumbnailPromptWriter\('
-                         r'\{count:y,language:t\.language,refThumbnailDescription:w,refThumbnailTitle:E,videoTitle:t\.videoTitle,'
-                         r'videoScript:S,jobId:l\}\):await ([\w$]+)\.run\(l,"llm",\(\)=>([\w$]+)\(\{count:y,', text, 'writer call')
+                         r'\{count:[\w$]+,language:t\.language,refThumbnailDescription:[\w$]+,refThumbnailTitle:[\w$]+,videoTitle:t\.videoTitle,'
+                         r'videoScript:[\w$]+,jobId:l\}\):await ([\w$]+)\.run\(l,"llm",\(\)=>([\w$]+)\(\{count:[\w$]+,', text, 'writer call')
     _one(r'async function ' + re.escape(writer) + r'\(\{count:e=4,language:t,refThumbnailDescription:r,refThumbnailTitle:n,'
          r'videoTitle:o,videoScript:i,jobId:a\}=\{\}\)', text, 'writer head')
     llm = _one(r'\{text:[\w$]+\}=await ([\w$]+)\(\{role:"thumbnailPromptWriter",system:[\w$]+,user:[\w$]+,schema:', text, 'role call')

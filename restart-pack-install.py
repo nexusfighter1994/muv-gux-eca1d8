@@ -15,6 +15,10 @@ Takes effect only at the next API start. Three text patches:
    (pc_scene_graphics_cli.py) holds 41 MB RSS (16 processes, max 46 MB). 8-9 scopes kept ~8-9 GB of the
    51 GB budget and the native ffmpeg lane ran 7-12 of 16 slots with 600-1400 queued.
 
+2026-12-09 (upstream 2026.12.08.13): the thumbnail hint has no fixed deadline any more (hint ceiling + abort signal),
+so only the footage-reuse rank is raised there; patch_bundle() finds the callbacks by shape instead of by the
+list in home-siglip.mjs and refuses a bundle whose resulting callback that list does not know.
+
 Usage:
   python3 restart-pack-install.py bundle <index.mjs> <home-siglip.mjs>     # patch a bundle file in place
   python3 restart-pack-install.py siglip <home-siglip.mjs> [...]
@@ -22,6 +26,7 @@ Usage:
   python3 restart-pack-install.py motion-test <home-motion-dispatch.test.cjs> [...]
 Idempotent. Callers keep the backups (see /opt/aufsetzen/vf-custom/backups/before-restart-pack-20261112).
 """
+import re
 import sys
 from pathlib import Path
 
@@ -66,16 +71,49 @@ def patch_siglip(text):
     return out, 'patched'
 
 
+ID = r'[\w$]+'
+# Footage-reuse ranking: (deps.embedAndRank||native)({query,extraQueries:[...x.slice(1),...y,z].filter(Boolean),
+# negativeQueries:...,shots,deadlineTs:Date.now()+12e4}) -- the only SigLIP rank with a fixed deadline since 2026.12.08.
+SHOT_RE = re.compile(r'\(\)=>\(' + ID + r'\.embedAndRank\|\|' + ID + r'\)\(\{query:' + ID + r',extraQueries:\[\.\.\.' + ID
+                     + r'\.slice\(1\),\.\.\.' + ID + r',' + ID + r'\]\.filter\(Boolean\),negativeQueries:[^{}]{0,80}?,shots:' + ID
+                     + r',deadlineTs:Date\.now\(\)\+(12e4|24e4)\}\)')
+# Thumbnail hint of bundles up to 2026.11.27: fixed 30 s. 2026.12.08 bounds it by VF_THUMBNAIL_HINT_CEILING_MS
+# (default 30 s) while the candidate pick waits for its LLM slot and cancels it through a signal; nothing to patch.
+THUMB_RE = re.compile(r'\(\)=>\(' + ID + r'\.embedAndRank\|\|' + ID + r'\)\(\{query:' + ID + r'\[0\]\|\|' + ID + r',extraQueries:\[\.\.\.' + ID
+                      + r'\.slice\(1\),' + ID + r'\]\.filter\(Boolean\),negativeQueries:[^{}]{0,80}?,shots:' + ID + r'\.map\(' + ID
+                      + r'=>\(\{shot_id:' + ID + r'\.index,start_sec:0,end_sec:0,duration_sec:0,thumbnail_url:' + ID
+                      + r'\.thumbnailUrl\}\)\),deadlineTs:Date\.now\(\)\+(3e4|9e4)\}\)')
+NEW_DEADLINE = {'12e4': '24e4', '3e4': '9e4'}
+
+
+def _js_listed(siglip_text, body):
+    """True when home-siglip.mjs lists the callback body as a string literal (either quote style)."""
+    import json
+    return json.dumps(body, ensure_ascii=False) in siglip_text or ("'" + body + "'") in siglip_text
+
+
 def patch_bundle(text, siglip_text):
-    cbs = callbacks(siglip_text)
+    """Raise the fixed SigLIP rank deadlines of the bundle; every resulting callback must be known to home-siglip.mjs
+    (isHomeSiglipEmbedCallback matches exact source text), otherwise the Home GPU would silently lose these ranks."""
     state = []
-    for key, (_, old, new) in cbs.items():
-        n_old, n_new = text.count(old), text.count(new)
-        if n_new == 1 and n_old == 0:
-            state.append('already'); continue
-        if n_old != 1 or n_new != 0:
-            raise SystemExit(f'bundle: {key} callback old {n_old} / new {n_new}, expected 1 / 0')
-        text = text.replace(old, new); state.append('patched')
+    for key, rx, required in (('shot', SHOT_RE, True), ('thumb', THUMB_RE, False)):
+        found = list(rx.finditer(text))
+        if not found and not required:
+            state.append('native-ceiling')
+            continue
+        if len(found) != 1:
+            raise SystemExit(f'bundle: {key} rank callback found {len(found)} times, expected 1')
+        m = found[0]
+        old = m.group(0)
+        if m.group(1) in NEW_DEADLINE:
+            new = old[:m.start(1) - m.start()] + NEW_DEADLINE[m.group(1)] + old[m.end(1) - m.start():]
+            text = text[:m.start()] + new + text[m.end():]
+            state.append('patched')
+        else:
+            new = old
+            state.append('already')
+        if not _js_listed(siglip_text, new):
+            raise SystemExit(f'home-siglip.mjs does not list the {key} rank callback of this bundle: {new[:120]}')
     return text, '/'.join(state)
 
 

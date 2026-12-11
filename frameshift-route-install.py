@@ -17,9 +17,10 @@ LIBRARY = {
     'project.js': ('materializeProject', 'export async function materializeProject(workDir, compositionHtml) {'),
 }
 NATIVE_ANCHORS = (
-    'function tI(){return fQr.getStore()?.jobId||null}',
-    'function U4(e){return e==="fflow"?"ffmpeg":h5i.has(e)?"render":e}',
-    'Rn=()=>MCr.getStore()', 'OZ=new hqr', 'Ks=new Map', 'isJobAborted:b3i', 'function b3i(e){return wg.has(e)}',
+    # 2026.12.08.13 names (2026.11.27.14: tI/fQr, U4/h5i, Rn/MCr, OZ/hqr, Ks, b3i/wg).
+    'function jE(){return uKr.getStore()?.jobId||null}',
+    'function mH(e){return e==="fflow"?"ffmpeg":Shc.has(e)?"render":e}',
+    'Fn=()=>jBr.getStore()', 'Mhe=new tHo', 'Js=new Map', 'isJobAborted:Rmc', 'function Rmc(e){return yb.has(e)}',
 )
 
 
@@ -65,8 +66,8 @@ def patch_node(text):
         if text.count(anchor) < 1:
             raise RuntimeError('Required frameshift route native anchor missing: ' + anchor[:40])
     hook = (
-        f'\n{MARKER};try{{__vfCustom.installFrameshiftRoute({{RU:()=>tI(),getStore:()=>OZ.getStore(),mF:e=>U4(e),'
-        'getJobs:()=>Ks,Xl:()=>Rn(),isJobAborted:e=>b3i(e)});'
+        f'\n{MARKER};try{{__vfCustom.installFrameshiftRoute({{RU:()=>jE(),getStore:()=>Mhe.getStore(),mF:e=>mH(e),'
+        'getJobs:()=>Js,Xl:()=>Fn(),isJobAborted:e=>Rmc(e)});'
         '__vfCustom.report("frameshiftRoute",true)}catch(e){__vfCustom.report("frameshiftRoute",false,String(e))}\n'
     )
     return patch_motion_admission(text + hook)
@@ -76,12 +77,13 @@ MOTION_MARKER = '/* vf-custom:home-motion-admission-v1 */'
 
 
 def motion_dependencies():
-    return ('{scheduler:$e,getState:()=>FZ("render"),getContext:()=>OZ.getStore(),'
-            'claim:w=>{const c=Xv.get("render"),p=c?.probing;P5i("render",FZ("render"),w);if(c&&Xv.get("render")===c)c.probing=p},'
-            'getAdmission:()=>j4,setAdmission:v=>{j4=v},getRelease:()=>$Z,setRelease:v=>{$Z=v},'
-            'getSlotMeasurer:()=>_5e,setSlotMeasurer:v=>{_5e=v},getEstimate:()=>OJ,setEstimate:v=>{OJ=v},isMock:()=>OU(),'
-            'runIndependent:fn=>{const c=OZ.getStore();if(!c)return fn();const lanes=new Set(c.lanes),leases=new Map(c.leases);'
-            'lanes.delete("render");leases.delete("render");return OZ.run({...c,lanes,leases},fn)}}')
+    # 2026.12.08.13 names (2026.11.27.14: $e, FZ, OZ, Xv, P5i, j4, $Z, _5e, OJ, OU).
+    return ('{scheduler:Oe,getState:()=>Ohe("render"),getContext:()=>Mhe.getStore(),'
+            'claim:w=>{const c=N_.get("render"),p=c?.probing;Vhc("render",Ohe("render"),w);if(c&&N_.get("render")===c)c.probing=p},'
+            'getAdmission:()=>gH,setAdmission:v=>{gH=v},getRelease:()=>Nhe,setRelease:v=>{Nhe=v},'
+            'getSlotMeasurer:()=>sgt,setSlotMeasurer:v=>{sgt=v},getEstimate:()=>Wte,setEstimate:v=>{Wte=v},isMock:()=>W8(),'
+            'runIndependent:fn=>{const c=Mhe.getStore();if(!c)return fn();const lanes=new Set(c.lanes),leases=new Map(c.leases);'
+            'lanes.delete("render");leases.delete("render");return Mhe.run({...c,lanes,leases},fn)}}')
 
 
 def patch_motion_admission(text):
@@ -91,13 +93,13 @@ def patch_motion_admission(text):
         if text.count(MOTION_MARKER) != 1:
             raise RuntimeError('Duplicate Motion admission hook')
         return text
-    for anchor in ('function P5i(e,t,r,{boosted:n=!1,oneOffPass:o=!1,finishingBoost:i=!1}={})', 'function j4(e,t,r,n=e,o=T5e(t),i=!1)',
-                   'async function $Z(e,t,r,n=e,o=!1,i=!1,a,s=!1)', 'function OJ({resourceKey:e,opKey:t=null,quality:r=null,jobId:n=null}={})',
-                   'function OU()', 'boosted:S?.homeScope||!!S?.boosted', 'resourceKey:T.boosted&&typeof T.boosted==="object"?"ffmpegHome":a'):
+    for anchor in ('function Vhc(e,t,r,{boosted:n=!1,oneOffPass:o=!1,finishingBoost:i=!1}={})', 'function gH(e,t,r,n=e,o=dgt(t),i=!1)',
+                   'async function Nhe(e,t,r,n=e,o=!1,i=!1,a,s=!1)', 'function Wte({resourceKey:e,opKey:t=null,quality:r=null,jobId:n=null}={})',
+                   'function W8()', 'boosted:T?.homeScope||!!T?.boosted', 'resourceKey:k.boosted&&typeof k.boosted==="object"?"ffmpegHome":a'):
         if text.count(anchor) != 1:
             raise RuntimeError('Required Motion admission anchor changed: '+anchor)
     # Load after native scheduler/slot sampler and the existing Frameshift route.
-    return text + ('\n'+MOTION_MARKER+';{let timer;const connect=()=>{try{if(!globalThis.__vfFrameshiftRoute||!_5e)return;'
+    return text + ('\n'+MOTION_MARKER+';{let timer;const connect=()=>{try{if(!globalThis.__vfFrameshiftRoute||!sgt)return;'
                    '__vfCustom.installHomeMotionAdmission('+motion_dependencies()+');clearInterval(timer);'
                    '__vfCustom.report("homeMotionAdmission",true)}catch(e){clearInterval(timer);'
                    '__vfCustom.report("homeMotionAdmission",false,String(e))}};timer=setInterval(connect,1000);timer.unref();connect()}\n')

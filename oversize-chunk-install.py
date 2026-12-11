@@ -36,11 +36,15 @@ def names(text):
     body = body[:end.start() + 1]
     payload = _one(r'=(' + W + r')\(\{segments:' + W + ',transitions:' + W + ',voiceoverSource:' + W
                    + r'\.voiceover_path,voiceoverDurationSec:' + W + r'\.duration_s,filename:`chunk_\$\{' + W + r'\}\.mp4`', body, 'payload builder')
-    paths, tmp = _one(r',' + W + '=(' + W + r')\.chunkBaseVideoPath\(' + W + ',' + W + r'\),' + W + '=(' + W + r')\(' + W + r'\);return ', body, 'chunk path and temp path')
+    # 2026.12.08 wraps the composition in a retry (a clip FFlow rejects for its colour tags is re-encoded as BT.709
+    # once), so the temp-file removal is its own statement and the function ends with `}return finish(tmp,target)}`;
+    # 2026.11.27 was one comma expression `return rm(...),compose(...),finish(tmp,target)}`.
+    paths, tmp = _one(r',' + W + '=(' + W + r')\.chunkBaseVideoPath\(' + W + ',' + W + r'\),' + W + '=(' + W + r')\(' + W
+                      + r'\);(?:return )?' + W + r'\.rmSync\(', body, 'chunk path and temp path')
     mock = _one(r':(' + W + r')\(\)\?await ' + W + r'\(\{targetPath:' + W + ',voiceoverDurationSec:', body, 'mock check')
     compose = _one(r':await (' + W + r')\(\{payload:' + W + ',targetPath:' + W + ',jobId:' + W + ',chunkId:' + W
-                   + r'\.id,contentSeconds:' + W + r'\.duration_s,checkpoint:' + W + r'\}\),', body, 'composition call')
-    finish = _one(r'\}\),(' + W + r')\(' + W + ',' + W + r'\)\}$', body, 'atomic finish')
+                   + r'\.id,contentSeconds:' + W + r'\.duration_s,checkpoint:' + W + r'\}\)[,}]', body, 'composition call')
+    finish = _one(r'(?:\}\),|\}return )(' + W + r')\(' + W + ',' + W + r'\)\}$', body, 'atomic finish')
     # The step must call the renderer from exactly one place, so wrapping the binding covers every chunk.
     if len(re.findall(r'(?<![\w$.])' + re.escape(render) + r'\(', text)) != 2:
         raise RuntimeError('oversize chunk fingerprint missing or ambiguous: renderer call site')

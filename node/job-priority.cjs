@@ -17,6 +17,24 @@ const { schedulingSettings } = require('./scheduling-settings.cjs');
 let vfWaitersFast = null;
 try { vfWaitersFast = require('./vf-waiters-fast.cjs'); } catch {}
 const BUCKETS = 20;
+// vf-custom:job-pin-v1 (2026-12-10, owner: "Ha" = yes to "8e12a241 vorziehen?"): jobs listed in /data/runtime/vf-job-pin.json
+// {"jobs": ["<job id or its first 8+ characters>"]} rank at the top of their phase tier (progress bucket 00), so a video
+// that waits for hours behind nearly finished ones gets its slots. Read at most every 5 s; empty list or no file = off.
+const PIN_FILE = '/data/runtime/vf-job-pin.json';
+function createPinReader({ file = PIN_FILE, read = path => require('node:fs').readFileSync(path, 'utf8'), now = Date.now } = {}) {
+  let at = -Infinity, pins = [];
+  return () => {
+    const t = now();
+    if (t - at < 5000 && t >= at) return pins;
+    at = t; pins = [];
+    try {
+      const jobs = JSON.parse(read(file))?.jobs;
+      if (Array.isArray(jobs)) pins = jobs.filter(j => typeof j === 'string' && /^[0-9a-f-]{8,36}$/i.test(j)).map(j => j.toLowerCase());
+    } catch {}
+    return pins;
+  };
+}
+const isPinned = (jobId, pins) => pins.some(p => String(jobId).toLowerCase().startsWith(p));
 
 // vf-custom:planning-tier0-guard-v1 (2026-11-28): once a job has completed segments
 // (completedSegments > 0), transient basis === 'planning' (e.g. while totalSegments is null)
@@ -47,16 +65,16 @@ function isShort(detail, shortMax) {
     && detail.totalSegments > 0 && detail.totalSegments <= shortMax;
 }
 
-function rankKey(jobId, detail, row, { early = false, shortMax = 0 } = {}) {
+function rankKey(jobId, detail, row, { early = false, shortMax = 0, pinned = false } = {}) {
   const tiers = early ? EARLY_TIERS : TIERS;
   const tier = isShort(detail, shortMax) ? tiers['chunk-composition'] : tiers[effectiveBasis(detail)] ?? UNKNOWN_TIER;
-  const bucket = Math.max(0, Math.min(BUCKETS, Math.floor(phaseFraction(detail) * BUCKETS + 1e-9)));
+  const bucket = pinned ? BUCKETS : Math.max(0, Math.min(BUCKETS, Math.floor(phaseFraction(detail) * BUCKETS + 1e-9)));
   const stamp = v => (typeof v === 'string' && v ? v : '~');
   return `${tier}|${String(BUCKETS - bucket).padStart(2, '0')}|${stamp(row?.started_at)}|${stamp(row?.queued_at)}|${jobId}`;
 }
 
 function createJobPriority({ getJobs, getLanes, progress, getDb, wake = () => {}, intervalMs = 5000,
-  setTimer = setInterval, clearTimer = clearInterval, settings = schedulingSettings }) {
+  setTimer = setInterval, clearTimer = clearInterval, settings = schedulingSettings, readPins = createPinReader() }) {
   for (const [name, fn] of Object.entries({ getJobs, getLanes, progress, getDb, wake })) {
     if (typeof fn !== 'function') throw new TypeError(name + ' must be a function');
   }
@@ -79,7 +97,9 @@ function createJobPriority({ getJobs, getLanes, progress, getDb, wake = () => {}
     let detail = null, row = null;
     try { detail = progress(jobId); } catch { detail = null; }
     try { row = times(jobId); } catch { row = null; }
-    return rankKey(jobId, detail, row, { early, shortMax });
+    let pinned = false;
+    try { pinned = isPinned(jobId, readPins()); } catch { pinned = false; }
+    return rankKey(jobId, detail, row, { early, shortMax, pinned });
   }
 
   function tick() {
@@ -137,4 +157,4 @@ function createJobPriority({ getJobs, getLanes, progress, getDb, wake = () => {}
   return { tick, start, stop, keyFor, stats };
 }
 
-module.exports = { createJobPriority, rankKey, phaseFraction, effectiveBasis, isShort, TIERS, EARLY_TIERS };
+module.exports = { createJobPriority, rankKey, phaseFraction, effectiveBasis, isShort, TIERS, EARLY_TIERS, createPinReader, isPinned, PIN_FILE };

@@ -7,6 +7,7 @@ owner: "Alle unsere änderungen müssen ins build script"). Same text as on disk
    scripts are written in English (non-adaptive); Bing answers nothing for CJK terms. Off: globalThis.__vfCjkImageQueryEnglish = false.
 3. fish-s3-list (03.12., owner: "nur noch 3 free nutzen s3-pro-free"): the Fish voice picker offers "S3 Pro (Free)"
    first instead of "S2.1 Pro (Free)" (the resolver node/fish-free.mjs already returns s3-pro-free).
+   Native since 2026.12.08 (the stock list has S3 Pro (Free)); the patch only runs on older bundles.
 
 Each patch checks its fingerprint (exactly one match) and raises otherwise, so a changed upstream bundle stops the build.
 Already patched text is left alone. Usage in apply.py node(): text = patch_node(text) -> (text, applied names).
@@ -28,6 +29,8 @@ CJK_CODE = ('globalThis.__vfCjkImageQueryEnglish!==!1&&/^(korean|japanese|chines
             + ' owner 02.12.2026: CJK scripts -> English image search terms */;')
 
 FISH_NEW = '{id:"s3-pro-free",name:"S3 Pro",badge:"Free"}'
+# 2026.12.08 lists S3 Pro (Free) natively (and no longer hides free models after an end date); nothing to patch then.
+FISH_NATIVE = '{id:"s3-pro-free",name:"S3 Pro",badge:"Free",free:!0}'
 FISH_RE = re.compile(r'(' + ID + r'=\[)\{id:' + ID + r',name:"S2\.1 Pro",badge:"Free",free:!0\}(,\{id:"s2\.1-pro",name:"S2\.1 Pro"\})')
 
 
@@ -54,7 +57,7 @@ def patch_cjk_image_query(text):
 
 
 def patch_fish_s3_list(text):
-    if FISH_NEW in text:
+    if FISH_NEW in text or text.count(FISH_NATIVE) == 1:
         return text
     m = _one(FISH_RE, text, 'fish-s3-list (Fish model list)')
     return text[:m.start()] + m.group(1) + FISH_NEW + m.group(2) + text[m.end():]
@@ -63,9 +66,11 @@ def patch_fish_s3_list(text):
 def patch_node(text):
     for fn in (patch_no_fail_pause, patch_cjk_image_query, patch_fish_s3_list):
         text = fn(text)
-    for mark in (NO_FAIL_MARK, CJK_MARK, FISH_NEW):
+    for mark in (NO_FAIL_MARK, CJK_MARK):
         if text.count(mark) != 1:
             raise RuntimeError(f'bundle switches: {mark} present {text.count(mark)} times after patch')
+    if text.count(FISH_NEW) + text.count(FISH_NATIVE) != 1:
+        raise RuntimeError('bundle switches: Fish S3 Pro (Free) list entry missing or duplicated after patch')
     return text
 
 

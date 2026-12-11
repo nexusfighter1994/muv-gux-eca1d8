@@ -8,9 +8,9 @@ const IMAGE_TIMEOUT_MS = 30000;
 const RETRY_429_MAX = 3;
 const RETRY_429_BASE_MS = 300;
 const CALLBACKS = [
-  "()=>k.runSeparate(\"siglip ocr\",T3a(),()=>ft({images:Fe.map(kt=>({id:`shot_${kt.shot_id}`,image_url:gKe(kt.thumbnail_url)})),recognize:!0,maxSide:480,signal:I,jobId:i,purpose:\"shot thumbnails\"}))",
-  "()=>(a.ocr||f1e)({images:xn.map(Eo=>({id:`shot_${Eo.shot_id}`,image_url:gKe(Eo.thumbnail_url)})),recognize:!0,maxSide:480,jobId:i,purpose:\"library thumbnails\"})",
-  "()=>k({images:he.map(Ne=>({id:Ne.id,data_base64:DF(Ne.localCandidatePath)})),recognize:!0,maxSide:1600,jobId:a??null,purpose:\"picture candidates\"})",
+  "()=>N.runSeparate(\"siglip ocr\",lJa(),()=>it({images:et.map(Vt=>({id:`shot_${Vt.shot_id}`,image_url:ant(Vt.thumbnail_url)})),recognize:!0,maxSide:480,signal:R,jobId:i,purpose:\"shot thumbnails\"}))",
+  "()=>(a.ocr||I7)({images:La.map(Un=>({id:`shot_${Un.shot_id}`,image_url:ant(Un.thumbnail_url)})),recognize:!0,maxSide:480,jobId:i,purpose:\"library thumbnails\"})",
+  "()=>k({images:he.map(Se=>({id:Se.id,data_base64:kB(Se.localCandidatePath)})),recognize:!0,maxSide:1600,jobId:a??null,purpose:\"picture candidates\"})",
   "()=>d({images:u.map((m,g)=>({id:`frame_${g}`,data_base64:m.dataUrl})),recognize:!0,maxSide:1600,jobId:o.jobId??null,purpose:\"final clip\"})",
 ];
 const isOcrCallback = fn => CALLBACKS.includes(String(fn));
