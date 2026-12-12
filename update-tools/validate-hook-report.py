@@ -10,8 +10,12 @@ from pathlib import Path
 import sys
 
 
-CONTRACT_VERSION = "vf-custom-81-20261209"
+CONTRACT_VERSION = "vf-custom-85-20261212"
 REQUIRED_HOOKS = (
+    "node.mediaFixes",
+    "node.staticPod",
+    "node.planetOrbit",
+    "ui.gpuPods",
     "python.memoryReclaim",
     "fflow.ffmpegOffload",
     "fflow.nativeFxDirectoryProtection",

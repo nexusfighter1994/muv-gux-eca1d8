@@ -4,6 +4,9 @@ const crypto=require('node:crypto');
 const CONTRACT='vf-native-motion-validation-20261031-v1';
 const MAX=32*1024*1024;
 const CALLBACKS=[
+  // Both audited 2026.12.08.13 callbacks. The contract gate still runs locally.
+  '()=>__vfCustom.validateHomeMotion(t,{compositionHtml:o.html,assets:o.assets,fps:ONe,resolution:ocr,onStatus:ru().checkpointHeartbeat},n,Fn())',
+  'async()=>W8()?{valid:!0,issues:[]}:__vfCustom.validateHomeMotion(t,{compositionHtml:n.html,assets:n.assets,fps:ONe,resolution:ocr,onStatus:ru().checkpointHeartbeat},r,Fn())',
   'async()=>j3()?{valid:!0,issues:[]}:__vfCustom.validateHomeMotion(t,{compositionHtml:n.html,assets:n.assets,fps:v_e,resolution:fWt},r,cl())',
   '()=>__vfCustom.validateHomeMotion(t,{compositionHtml:o.html,assets:o.assets,fps:v_e,resolution:fWt},n,cl())',
   'async()=>OU()?{valid:!0,issues:[]}:__vfCustom.validateHomeMotion(t,{compositionHtml:n.html,assets:n.assets,fps:W2e,resolution:HJt,onStatus:qu().checkpointHeartbeat},r,Rn())',

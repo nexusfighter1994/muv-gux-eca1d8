@@ -28,7 +28,7 @@ addresses or licenses. Placeholders such as `YOUR.SERVER.IP`, `server_ed25519` a
   stock VidForge Docker image at build time (`Dockerfile` + `apply.py`). The stock code only
   gets thin, fingerprinted hooks; our logic lives in `node/`, `fflow/`, `python/`, `ui/`.
   - Pinned upstream base: `afflicted9436/tayzu31t3@sha256:065a31662def3cb98bd06d20c5aff62fc431faf231fc0e89b9a589b267cac057`
-    (native version `2026.12.08.13`, hook contract `vf-custom-81-20261209`; update notes in `RELEASE-20261209.md`).
+    (native version `2026.12.08.13`, hook contract `vf-custom-85-20261212`; update notes in `RELEASE-20261212.md`).
   - All modules and engine installers (through 2026-11-28) live in `vf-custom` (`apply.py`,
     `Dockerfile`, `*-install.py`, `node/`, `fflow/`, `bin/`, `tests/`).
 - **Optional Home PC offload**: a Windows PC with an NVIDIA GPU, connected to the server through
@@ -332,12 +332,10 @@ list and private folder path to your setup before the first use.
   readiness check; `static-pod-install.py` evaluates the same file at start (fingerprints stop the build if bundle
   names change). Lessons: start the container with `--runtime nvidia -e NVIDIA_VISIBLE_DEVICES=all` (`--gpus all`
   mounted no NVENC library; the host also needed `libnvidia-encode-<driver>`); firewall the pod to your server's
-  IP; the app holds each pod slot ~1 min of its own time, so raise `slots` (6 -> 16 took the pod from 5 to 60
-  jobs/min); a slow pod CPU makes long renders time out and the app then switches render off - give pod renders a
-  longer deadline (`renderTimeoutFactor`) instead; set `rescueFair:false` in `vf-runpod-pool.json` or renders
-  waiting for a pod render slot that is off block every other pod call; run a cost guard as a service that deletes
-  the server before the prepaid credit is gone. The `/assets/vf-gpu-pods.js` panel shows pods, slots, jobs/min
-  and the credit left.
+  IP and use a private encrypted link. Shared FFmpeg slots are not browser render slots. With a single
+  static pod, browser admission now follows the agent's real concurrency, running count and queue.
+  A fresh credit report from your own cost guard is required. See [the release notes](RELEASE-20261212.md)
+  before enabling a paid pod. The guard, credentials and provider account are not supplied.
 
 ---
 

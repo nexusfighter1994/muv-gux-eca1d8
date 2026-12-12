@@ -1,9 +1,9 @@
 # VidForge Custom Layer Update Gate
 
-Current release: see `../RELEASE-20261209.md`. The current base digest is
+Current release: see [December 12 changes](../RELEASE-20261212.md). The current base digest is
 `sha256:065a31662def3cb98bd06d20c5aff62fc431faf231fc0e89b9a589b267cac057`,
-native health version `2026.12.08.13`, contract `vf-custom-81-20261209`.
-The gate requires 81 checks plus exact Home/SigLIP/OCR callback verification.
+native health version `2026.12.08.13`, contract `vf-custom-85-20261212`.
+The gate requires 85 checks plus exact Home/SigLIP/OCR callback verification.
 `jsnorm.py` (this directory) maps minified names between two upstream bundles; see the release notes for how
 it was used. The older release notes below are historical.
 Reviewed native FX directory protection

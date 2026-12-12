@@ -17,6 +17,37 @@
   const S = G.__vfStaticPod || (G.__vfStaticPod = { fake: new Map(), log: [], injected: 0 });
   const note = m => { S.log.push(new Date().toISOString() + " " + m); while (S.log.length > 30) S.log.shift(); };
   S.host = readCfg().host || S.host;
+  // The cost guard refreshes every ten minutes. Stop offering slots one
+  // billing hour early; keep already leased work on its original deadline.
+  const readCreditState = () => {
+    try {
+      const x = JSON.parse(fs.readFileSync("/data/runtime/vf-vultr-credit.json", "utf8"));
+      const age = Date.now() - Date.parse(x.at);
+      if (x.instanceStatus !== "active" || !(age >= -60000 && age < 25 * 60000)
+          || ![x.remainingUsd, x.limitUsd, x.hourlyUsd].every(Number.isFinite)
+          || x.limitUsd < 0 || x.hourlyUsd <= 0 || x.remainingUsd <= x.limitUsd) return "offline";
+      return x.remainingUsd - x.limitUsd <= x.hourlyUsd ? "drain" : "active";
+    } catch { return "offline"; }
+  };
+  // The slot predicate runs repeatedly inside a synchronous scheduling pass.
+  let validUntil = 0, cachedPhase;
+  const creditState = () => {
+    const now = Date.now();
+    if (now >= validUntil || now < validUntil - 1000) {
+      cachedPhase = readCreditState();
+      validUntil = now + 1000;
+    }
+    return cachedPhase;
+  };
+  S.creditState = creditState;
+  if (!SVt.__vfVultrDrain) {
+    const usable = SVt;
+    SVt = function vfVultrAdmission(p, ...args) {
+      if (!args.length && p && isStatic(p.id) && (!S.accepting || S.creditState() !== "active")) return false;
+      return usable.call(this, p, ...args);
+    };
+    SVt.__vfVultrDrain = usable;
+  }
 
   if (!S.vceOrig) S.vceOrig = vce;
   const vceOrig = S.vceOrig;
@@ -53,10 +84,86 @@
     hW = h;
   }
 
-  // 11.12. 12:35Z (owner: "Render am pod soll ruhig auch an sein! Auch wenns langsamer is macht ja nix"): renders on
-  // this pod (6 vCPU, shared with trims) take longer; the app's deadline (Hlo: timeoutMs + 5 min, same timeoutMs sent to
-  // the render agent) ended two of them at 11:51Z and switched render off. Renders sent to this pod get
-  // timeoutMs x renderTimeoutFactor (knob, default 4); all other renders unchanged.
+  if (!hW.__vfVultrGuard) {
+    const old = hW;
+    const guard = async function vfVultrGuard(e, o) {
+      let u;
+      try { u = new URL(String(e)); } catch { return old.call(this, e, o); }
+      if (S.host && u.protocol === "http:" && u.hostname === S.host && S.creditState() === "offline")
+        throw new Error("Static GPU host no longer verified");
+      return old.call(this, e, o);
+    };
+    guard.__vfVultrGuard = true;
+    guard.__vfStatic = true;
+    guard.__vfInner = old.__vfInner;
+    hW = guard;
+  }
+  // Only the GPU agent knows how many browser renders can actually run.
+  // Reserve synchronously before acquire() or concurrent rescues oversubscribe it.
+  S.renderGate ||= { pending: 0, reserved: 0, overflow: 0, generation: 0 };
+  const gate = S.renderGate;
+  const isRender = w => w === "animations" || w === "infographics";
+  function staticOnly() {
+    return ur.pods.some(p => isStatic(p.id)) &&
+      !ur.pods.some(p => !isStatic(p.id) && p.state === "ready" && p.capabilities?.render);
+  }
+  function canSend() {
+    if (!S.accepting || S.creditState() !== "active" || !(gate.free > 0) ||
+        gate.pending >= gate.limit || Date.now() >= gate.validUntil) return false;
+    return ur.pods.some(p => p.id === gate.id && p.state === "ready" &&
+      p.capabilities?.render && !p.disabledServices?.has("render") && p.inflight < LM(p));
+  }
+  const generation = ++gate.generation;
+  gate.free = 0;
+  let probing = false;
+  async function probeRender() {
+    if (probing || generation !== gate.generation) return;
+    const pod = ur.pods.find(p => isStatic(p.id) && p.state === "ready");
+    if (!pod || !S.accepting || creditState() !== "active") { gate.free = 0; return; }
+    probing = true;
+    const before = gate.reserved;
+    const started = Date.now();
+    try {
+      const info = await _Gn(pod, b7.render);
+      if (generation !== gate.generation) return;
+      gate.free = 0;
+      if (!info || info.status !== "healthy" ||
+          ![info.concurrency, info.running, info.queued].every(n => Number.isSafeInteger(n) && n >= 0) ||
+          info.concurrency < 1 || info.running > info.concurrency) return;
+      gate.id = pod.id; gate.limit = info.concurrency;
+      gate.running = info.running; gate.queued = info.queued;
+      gate.validUntil = started + 25000;
+      // Subtract admissions since the probe began, including work still uploading.
+      gate.free = Math.max(0, info.concurrency - info.running - info.queued - (gate.reserved - before));
+    } catch { if (generation === gate.generation) gate.free = 0; }
+    finally { probing = false; }
+  }
+  S.canSendRender = canSend;
+  if (!Irt.__vfStaticRender) {
+    const original = Irt;
+    Irt = function vfRenderAvailable(workload, ...rest) {
+      if (!original.call(this, workload, ...rest)) return false;
+      if (!isRender(workload) || !staticOnly()) return true;
+      return S.canSendRender();
+    };
+    Irt.__vfStaticRender = original;
+  }
+  if (!fXa.__vfStaticRender) {
+    const original = fXa;
+    fXa = async function vfRenderAcquire(job, label, work, workload, ...rest) {
+      if (!isRender(workload) || !staticOnly())
+        return original.call(this, job, label, work, workload, ...rest);
+      if (!S.canSendRender()) { gate.overflow++; return work(); }
+      gate.pending++; gate.reserved++; gate.free--;
+      try { return await original.call(this, job, label, work, workload, ...rest); }
+      finally { gate.pending--; }
+    };
+    fXa.__vfStaticRender = original;
+  }
+  if (S.renderTimer) clearInterval(S.renderTimer);
+  S.renderTimer = setInterval(probeRender, 10000);
+  S.renderTimer.unref?.();
+  // Preserve the established explicit timeouts. Never extend the outer lease.
   if (!Hlo.__vfStatic) {
     const innerHlo = Hlo;
     const h = function vfStaticHlo(e, kind, spec, opts) {
@@ -64,8 +171,9 @@
         const url = String((e && (e.renderBaseUrl || e.baseUrl)) || "");
         const f = Number(readCfg().renderTimeoutFactor);
         const factor = f >= 1 && f <= 10 ? f : 4;
-        if (S.host && url.includes("://" + S.host + ":") && opts && Number(opts.timeoutMs) > 0) {
-          const t = Math.round(Number(opts.timeoutMs) * factor);
+        const base = Number(opts?.timeoutMs) || Number(spec?.timeoutMs);
+        if (S.host && url.startsWith("http://" + S.host + ":") && opts && Number.isFinite(base) && base > 0) {
+          const t = Math.round(base * factor);
           opts = { ...opts, timeoutMs: t };
           if (spec && typeof spec === "object" && Number(spec.timeoutMs) > 0) spec = { ...spec, timeoutMs: t };
           S.renderStretched = (S.renderStretched || 0) + 1;
@@ -88,7 +196,18 @@
 
   async function tick() {
     const c = readCfg();
-    if (!c.enabled || !c.host) return "disabled";
+    const phase = c.enabled && c.host ? creditState() : "disabled";
+    S.accepting = phase === "active";
+    if (!S.accepting) {
+      for (const p of ur.pods.filter(x => isStatic(x.id) && x.state === "ready")) {
+        if (p.inflight === 0 && !p.activeLeases?.size && !p.terminationPromise) {
+          // Local accounting only. Never cancel jobs or contact the old IP here.
+          XYa(p, "terminated", "static GPU admission stopped: " + phase);
+          S.fake.delete(p.id);
+        }
+      }
+      return phase;
+    }
     S.host = c.host;
     // Slots: the pod finishes a trim in ~1 s, but the app holds each lease ~1 min (its own event loop is busy), so the
     // GPU idles at the stock 6 (R3 of 16 GB). knob "slots" sets the app-side count: LM = min(R3(vramGb), safeConcurrency).
@@ -120,6 +239,8 @@
     if (S.booting) return "booting";
     const key = fs.readFileSync(c.keyFile || "/data/runtime/vf-static-pod.key", "utf8").trim();
     if (!(await healthy(c, key))) { S.cooldownUntil = Date.now() + 2 * 60e3; return "host-not-ready"; }
+    if (!S.accepting || !readCfg().enabled || readCreditState() !== "active" ||
+        ur.pods.some(p => isStatic(p.id)) || S.booting) return "drain";
     S.booting = true;
     const gpuType = c.gpuType || "NVIDIA A16", vram = Number(c.vramGb) || 16, vcpu = Number(c.vcpu) || 6;
     const id = PREFIX + (c.name || "a16") + Date.now().toString(36);
@@ -181,7 +302,9 @@
         upSeconds: p.createdAt ? Math.max(0, Math.round((now - Date.parse(p.createdAt)) / 1000)) : null,
         jobsPerMin: Math.round(a.length / 10 * 10) / 10, failures: p.consecutiveFailures || 0 };
     });
-    return { at: new Date(now).toISOString(), poolOn: !!Du().gpuFfmpegEnabled, waiting: ur.waiters.length, pods, vultr: credit };
+    const {pending,reserved,limit,running,queued,validUntil} = gate;
+    return { at: new Date(now).toISOString(), poolOn: !!Du().gpuFfmpegEnabled, waiting: ur.waiters.length, pods, vultr: credit, staticAdmission: S.accepting ? creditState() : S.last?.r,
+      staticRender: {pending,reserved,limit,running,queued,fresh:now < validUntil,available:canSend()?Math.min(gate.free,limit-pending):0} };
   };
   // The express app (bundle name Ar) is not reachable from this eval scope: take it from the HTTP server's listener.
   const appOf = () => {
@@ -211,11 +334,16 @@
   S.timer = setInterval(run, 60e3); if (S.timer.unref) S.timer.unref();
   S.status = () => ({ last: S.last, injected: S.injected, log: S.log.slice(-8), pods: ur.pods.filter(p => isStatic(p.id)).map(p => ({ id: p.id, state: p.state, inflight: p.inflight, slots: LM(p), safe: p.safeConcurrency, caps: p.capabilities, endpoint: String(p.endpoint).replace(/:\d+$/, "") })) });
   S.uninstall = () => {
+    if (Irt.__vfStaticRender) Irt = Irt.__vfStaticRender;
+    if (fXa.__vfStaticRender) fXa = fXa.__vfStaticRender;
+    clearInterval(S.renderTimer); gate.generation++;
+    if (SVt.__vfVultrDrain) SVt = SVt.__vfVultrDrain;
     clearInterval(S.timer); S.timer = null;
     for (const p of ur.pods.filter(x => isStatic(x.id))) zy(p, "static pod uninstalled", { replenish: false }).catch(() => {});
     setTimeout(() => { if (wt.__vfStatic) wt = wt.__vfInner; if (hW.__vfStatic) hW = hW.__vfInner; if (WGn.__vfStatic) WGn = WGn.__vfInner; if (Hlo.__vfStatic) Hlo = Hlo.__vfInner; if (S.app) { const st = S.app._router.stack, i = st.indexOf(S.route); if (i >= 0) st.splice(i, 1); } vce = S.vceOrig; delete G.__vfStaticPod; }, 90e3);
     return "uninstalling";
   };
   run();
+  void probeRender();
   return "installed host " + S.host;
 })()

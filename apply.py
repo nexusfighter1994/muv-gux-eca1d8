@@ -556,9 +556,15 @@ def node():
         if 'node.mediaFixes' not in previous['report']:
             runpy.run_path(str(HERE / 'media-fixes-install.py'))['patch_node'](text)
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.mediaFixes': 'ok'}}
+        runpy.run_path(str(HERE / 'static-pod-install.py'))['check'](text)
         if 'node.staticPod' not in previous['report']:
-            runpy.run_path(str(HERE / 'static-pod-install.py'))['check'](text)
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.staticPod': 'ok'}}
+        if 'node.planetOrbit' not in previous['report']:
+            runpy.run_path(str(HERE / 'planet-orbit-install.py'))['patch_node'](text)
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.planetOrbit': 'ok'}}
+        if 'ui.gpuPods' not in previous['report'] and (HERE / 'ui' / 'vf-gpu-pods.js').is_file():
+            # Only for migration: ui() must install and verify the actual asset below.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'ui.gpuPods': 'ok'}}
         if 'node.sfxCloseOnce' not in previous['report']:
             runpy.run_path(str(HERE / 'sfx-close-once-install.py'))['patch_node'](text)
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.sfxCloseOnce': 'ok'}}
@@ -688,6 +694,8 @@ def node():
         note('node.mediaFixes', True)
         # 2026-12-11 owner: Vultr fixed GPU pod survives restarts (node/static-pod-hot.js, knob vf-static-pod.json).
         text = runpy.run_path(str(HERE / 'static-pod-install.py'))['patch_node'](text)
+        text = runpy.run_path(str(HERE / 'planet-orbit-install.py'))['patch_node'](text)
+        note('node.planetOrbit', True)
         note('node.staticPod', True)
         text = runpy.run_path(str(HERE / 'sfx-close-once-install.py'))['patch_node'](text)
         note('node.sfxCloseOnce', True)
@@ -961,6 +969,8 @@ def node():
     text = runpy.run_path(str(HERE / 'media-fixes-install.py'))['patch_node'](text)
     note('node.mediaFixes', True)
     text = runpy.run_path(str(HERE / 'static-pod-install.py'))['patch_node'](text)
+    text = runpy.run_path(str(HERE / 'planet-orbit-install.py'))['patch_node'](text)
+    note('node.planetOrbit', True)
     note('node.staticPod', True)
     text = runpy.run_path(str(HERE / 'sfx-close-once-install.py'))['patch_node'](text)
     note('node.sfxCloseOnce', True)
@@ -1083,7 +1093,7 @@ def ui():
     if '/assets/vf-gpu-pods.js' not in text and '</head>' in text:
         text = text.replace('</head>', '    <script type="module" src="/assets/vf-gpu-pods.js?v=gp1"></script>\n</head>', 1)
         write(index, text, crlf)
-    note('ui.gpuPods', '/assets/vf-gpu-pods.js' in read(index)[0])
+    note('ui.gpuPods', '/assets/vf-gpu-pods.js' in read(index)[0] and (assets / 'vf-gpu-pods.js').is_file())
 
 
 if __name__ == '__main__':

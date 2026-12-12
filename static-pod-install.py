@@ -13,6 +13,11 @@ MARKER = '/* vf-custom:static-pod-v1 */'
 
 # name -> fingerprint that must exist exactly as written for this bundle (2026.12.08.13)
 FINGERPRINTS = {
+    'Irt': r'function Irt\(e,t=Du\(\)\)\{return t\?\.gpuFfmpegEnabled',
+    'fXa': r'async function fXa\(e,t,r,n="compositions",o=null\)\{let i=dXa\[n\]',
+    '_Gn': r'async function _Gn\(e,t\)\{try\{return await wt',
+    'SVt': r'function SVt\(e,t=Du\(\)\)\{return!vU\(e,t\)&&e\.image===xrt\(\)',
+    'XYa': r'function XYa\(e,t,r,n=null\)\{let o=ge\(\)',
     'vce': r'function vce\(e,t=b7\.fflow\)\{return`https://\$\{e\}-\$\{t\}\.proxy\.runpod\.net`\}',
     'b7': r'b7=Object\.freeze\(\{fflow:8e3,siglip:8001,render:8002\}\)',
     'wt': r'async function wt\(e,t=\{\}\)\{let\{method:r="GET"',
