@@ -210,6 +210,17 @@ def fflow():
     except Exception as error:
         note('fflow.fxBudget', False, str(error))
 
+    # ClipVault clips may use FFlow's source cache (fflow-clipvault-cache-install.py, 2026-12-15).
+    storage = CORE.parent / 'storage' / 'minio.py'
+    try:
+        text, crlf = read(storage)
+        patched = runpy.run_path(str(HERE / 'fflow-clipvault-cache-install.py'))['patch_storage'](text)
+        if patched != text:
+            write(storage, patched, crlf)
+        note('fflow.clipvaultSourceCache', True)
+    except Exception as error:
+        note('fflow.clipvaultSourceCache', False, str(error))
+
     # Camera-only (zoom/pan) chunks in the single pass (single-pass-camera-install.py, 2026-11-22).
     # The code is inert until /data/runtime/vf-single-pass-camera.json says {"enabled": true}.
     composer = CORE / 'composer.py'
