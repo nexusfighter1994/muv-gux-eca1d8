@@ -1,0 +1,13 @@
+annotated-types==0.8.0
+click==8.5.0
+colorama==0.4.6
+numpy==2.5.1
+opencv-python==5.0.0.93
+opencv-python-headless==5.0.0.93
+platformdirs==4.13.4
+pydantic==2.12.3
+pydantic_core==2.41.4
+scenedetect==0.7
+tqdm==4.70.1
+typing-inspection==0.4.4
+typing_extensions==4.16.0

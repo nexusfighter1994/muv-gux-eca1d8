@@ -10,6 +10,7 @@ const PATTERNS = Object.freeze([
   }),
 ]);
 const { schedulingSettings } = require('./scheduling-settings.cjs');
+const laneRelease = require('./lane-release.cjs');
 const stats = globalThis.__vfOpPriority ||= { boosted: 0, byName: {}, installedAt: null };
 
 function match(lane, callback) {
@@ -33,7 +34,13 @@ function wrapRun(run, enabled = () => schedulingSettings().earlyPhasePriority ==
       const original = callback;
       callback = () => original();
     }
-    return run.call(this, jobId, lane, callback, options);
+    // lane-release-v1 (2026-12-15): llm/vision tasks get a forwarder that lets go of the callback when the task
+    // settles, so a lane store that outlives the task no longer keeps the task's images (see lane-release.cjs).
+    const fw = laneRelease.forward(lane, callback);
+    if (!fw) return run.call(this, jobId, lane, callback, options);
+    let result;
+    try { result = run.call(this, jobId, lane, fw.thin, options); } catch (error) { fw.release(); throw error; }
+    return laneRelease.settle(result, fw.release);
   };
   // Keep the markers other installers check on scheduler.run (e.g. __vfHomeDirect).
   for (const key of Object.keys(run)) wrapped[key] = run[key];

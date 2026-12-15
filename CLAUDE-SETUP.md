@@ -111,7 +111,7 @@ OCR worker needs the engine's `app/` folder from **your own image**:
 | Worker | Folder | Start |
 |---|---|---|
 | FFmpeg (trims, compositions, NVENC) | `home-ffmpeg-worker/ffmpeg/pc_ffmpeg_worker.py` | your PC Boost start script / watchdog |
-| Graphics / Motion / camera / alpha | `home-graphics-worker/` | its start script |
+| Graphics / Motion / map / camera + Home scene detection: a **frozen graphics release** the FFmpeg worker loads at start (`VF_GRAPHICS_ROOT`). Without it `/motion` + `/map` answer `503 graphics_offline` and Home scenes/animations fall back to the server (Full Power slower than Work Mode) | build it with `home-graphics-release/build-release.mjs` (README there: our code in `overlay/`, versions + sha256 of Node/FFmpeg/Chrome, `/app/render/frameshift` + `/app/render/geomap` from your own container, camera venv). Sources of newer copies: `home-graphics-worker/`, `node/home-graphics/` | pointer `ffmpeg/runtime/graphics-release.json`, then restart the FFmpeg worker |
 | Motion validation | `home-motion-validation-worker/` | `start.ps1` |
 | OCR (RapidOCR; text detection of all workers in one GPU process `det_host.py`, recognition on CPU) | `home-ocr-worker/` (`requirements.txt`, `OCR_SLOTS` in `service.py` + `warm_pool.py`, ours: 6; off switch for the GPU detection: file `ocr-det-host-off`) | `start.ps1` (also starts `start-warm.ps1`) |
 | Health tunnel supervisor | `home-health-tunnel/` | dot-sourced by the start scripts |
