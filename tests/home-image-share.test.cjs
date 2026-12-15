@@ -83,6 +83,23 @@ test('inside the share the picture step that has waited longest goes first, what
   assert.deepStrictEqual(order, [oldLowRank, newer, sameTimeA, sameTimeB, noTime]);
 });
 
+test('the step that finishes a segment goes before any camera move, however long those have waited', async () => {
+  const w = world({ cap: 1 }); const api = S.attach(w.queue, w.admission, w.options());
+  const oldCamera = w.add('late', '4|19|z', 'b_roll_image', 'video-normalize-candidate');
+  const olderCamera = w.add('late2', '4|19|z', 'b_roll_image', 'video-normalize-candidate'); olderCamera.queuedAtMs = 1;
+  const credit2 = w.add('late', '4|19|z', 'b_roll_image', 'video-trim');
+  const credit1 = w.add('other', '4|05|a', 'composite_image', 'video-trim'); credit1.queuedAtMs = credit2.queuedAtMs - 1;
+  const order = [];
+  for (let i = 0; i < 4; i++) { await w.queue.drain(); order.push(w.claims[w.claims.length - 1].waiter); w.finish(1); }
+  assert.deepStrictEqual(order, [credit1, credit2, olderCamera, oldCamera]);
+  assert.deepStrictEqual([api.stats.admitted, api.stats.cameraAdmitted], [4, 2]);
+  // while the pool check holds second steps back, camera moves still go
+  const w2 = world({ cap: 1 }); w2.poolOpen = false; S.attach(w2.queue, w2.admission, w2.options());
+  const held = w2.add('late', '4|19|z', 'b_roll_image', 'video-trim'); const cam = w2.add('late', '4|19|z', 'b_roll_image', 'video-normalize-candidate');
+  for (let i = 0; i < 6; i++) w2.add('leader', '4|09|a', 'b_roll_video');
+  await w2.queue.drain(); assert.strictEqual(w2.claims[0].waiter, cam); assert.ok(w2.state.waiters.includes(held));
+});
+
 test('the scope looks like the queue\'s own: a camera step starts as a candidate, a trim-kind step does not', async () => {
   const w = world({ cap: 4 }); S.attach(w.queue, w.admission, w.options());
   const camera = w.add('late', '4|19|z', 'b_roll_image', 'video-normalize-candidate');

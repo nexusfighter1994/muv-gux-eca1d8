@@ -13,12 +13,15 @@
 // pool check; the rest of the slots stay in priority order. home-black-lead.cjs does the same for its short probes.
 // v2: inside the share the step that has waited longest goes first. In lane order the share served the better
 // ranked videos again, and new videos kept arriving in front of the ones that had already waited 3.5 hours.
+// v3: a picture segment needs two Home steps (camera move, then the credit render). The second step is a new
+// waiter, so with plain oldest-first it stood behind 700 older camera steps and no segment got finished
+// (v2, 21:08-21:14Z: 23 camera steps admitted, 0 second steps). A later step now goes before any camera step.
 // Knob /data/runtime/vf-home-image-share.json {"slots": 0-16} (default 6, 0 or {"enabled": false} = off), read
 // every 5 s. Counters: globalThis.__vfHomeImageShare.stats. Off at runtime: globalThis.__vfHomeImageShare.uninstall().
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 
-const VERSION = 'home-image-share-v2';
+const VERSION = 'home-image-share-v3';
 const KNOB = '/data/runtime/vf-home-image-share.json';
 const DEFAULT_SLOTS = 6;
 const MAX_SLOTS = 16;
@@ -63,14 +66,18 @@ function attach(queue, admission, { isAborted = () => false, canClaim = () => tr
   const imageCount = () => { let n = 0; for (const s of scopes.values()) if (IMAGE_TYPES.has(s.opKey)) n++; return n; };
   const usable = w => isImageStep(w) && !isAborted(w);
 
-  // The picture step that has waited longest (then the lower sequence number).
+  // First a step that finishes a segment whose camera move is done (any step that is not the camera move), then the
+  // camera move that has waited longest; ties by the lower sequence number.
   const since = w => (Number.isFinite(w.queuedAtMs) ? w.queuedAtMs : Infinity);
+  const stage = w => (w.homeKind === 'video-normalize-candidate' ? 1 : 0);
+  const ahead = (a, b) => stage(a) !== stage(b) ? stage(a) < stage(b)
+    : since(a) !== since(b) ? since(a) < since(b) : a.seq < b.seq;
   function pick(waiters) {
     let scopeList = null, best = null;
     for (let i = 0; i < waiters.length; i++) {
       const w = waiters[i];
       if (!usable(w)) continue;
-      if (best !== null && !(since(w) < since(best) || (since(w) === since(best) && w.seq < best.seq))) continue;
+      if (best !== null && !ahead(w, best)) continue;
       if (w.homeKind !== 'video-normalize-candidate') {
         if (scopeList === null) scopeList = Array.from(scopes.values());
         if (!canClaim(w, scopeList)) continue;
