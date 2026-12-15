@@ -5,6 +5,12 @@ import {isDeepStrictEqual} from 'node:util';
 import {KIND, MAX_RESPONSE, MAX_OUTPUT, MAX_ARTIFACT, validate, verify, hash, payloadSha256, decodeBase64} from './alpha-worker.mjs';
 import remoteActive from '../remote-active.cjs';
 import {sendWithBusyRetry} from './busy-retry.mjs';
+import {createRequire} from 'node:module';
+
+// vf-custom:buffer-release-v1 (2026-12-14): the response body and the decoded MOV are handed back as soon as they are
+// no longer read, instead of staying counted as Buffer memory until a full garbage collection (see buffer-release.cjs).
+let releaseBuffer = () => false;
+try { releaseBuffer = createRequire(import.meta.url)('../../buffer-release.cjs').release; } catch {}
 
 // An unconfirmed remote cancel pauses Home offers for a while only (Home's single slot
 // rejects new work while an abandoned job could still run).
@@ -139,11 +145,14 @@ export async function readResult(response, maximum, outputMaximum, signal) {
     if ((slash === -1 || slash > end) && !findDataString(raw, end + 1)) {
       const rest = JSON.parse(Buffer.concat([raw.subarray(0, start), raw.subarray(end)]).toString('utf8'));
       if (rest && typeof rest === 'object' && !Array.isArray(rest) && rest.data === '') {
-        return {result: rest, bytes: decodeBase64Span(raw, start, end, outputMaximum), fast: true};
+        const bytes = decodeBase64Span(raw, start, end, outputMaximum);
+        releaseBuffer(raw, 'alphaBody');
+        return {result: rest, bytes, fast: true};
       }
     }
   }
   const result = JSON.parse(raw.toString('utf8'));
+  releaseBuffer(raw, 'alphaBody');
   return {result, bytes: decodeBase64(result?.data, outputMaximum), fast: false};
 }
 
@@ -247,6 +256,7 @@ export function createAlphaHook(nativeRender, {endpoint, token, contract, permit
         || hash(bytes) !== result.sha256) throw Error('alpha receipt mismatch');
       controller.signal.throwIfAborted();
       await fs.writeFile(part, bytes, {flag: 'wx', signal: controller.signal});
+      releaseBuffer(bytes, 'alphaBytes');
       bytes = null;
       const probe = await verify(part, p, ffprobe, ffmpeg, controller.signal);
       if (!isDeepStrictEqual(result.probe, probe)) throw Error('alpha receipt probe mismatch');

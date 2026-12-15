@@ -128,8 +128,14 @@ def fflow():
     if not retention.get('nativeReplacement'):
         raise RuntimeError('Reviewed native FX directory protection is required by this release')
     note('fflow.nativeFxDirectoryProtection', True)
-    for name in ('mod_flags.py', 'mod_boot.py', 'pc_ffmpeg_protocol.py', 'pc_transfer_limits.py', 'pc_ffmpeg_hook.py', 'pc_scene_hook.py', 'ffmpeg_slot_cleanup.py', 'pc_home_queue.py', 'pc_home_pool.py', 'pc_node_normalize_cli.py', 'pc_node_media_cli.py', 'pc_node_media_recipes.py', 'pc_scene_graphics_cli.py', 'ffmpeg_duration_timeout.py'):
+    for name in ('mod_flags.py', 'mod_boot.py', 'pc_ffmpeg_protocol.py', 'pc_transfer_limits.py', 'pc_ffmpeg_hook.py', 'pc_scene_hook.py', 'ffmpeg_slot_cleanup.py', 'pc_home_queue.py', 'pc_home_pool.py', 'pc_black_cli.py', 'pc_node_normalize_cli.py', 'pc_node_media_cli.py', 'pc_node_media_recipes.py', 'pc_scene_graphics_cli.py', 'ffmpeg_duration_timeout.py'):
         shutil.copy2(HERE / 'fflow' / name, CORE / name)
+    # lean-scenes-v1 (2026-12-14): the same cuts for ~38 % less CPU, only onto the stock file it was tested with
+    import hashlib
+    if hashlib.md5((CORE / 'scenes.py').read_bytes()).hexdigest() == '1ad0cbbef79210336d381e3fa261da78':
+        shutil.copy2(HERE / 'pod-fflow' / 'scenes.py', CORE / 'scenes.py')
+    else:
+        print('vf-custom: scenes.py is not the tested stock file, lean scene detection left out')
     for file, patch in ((CORE.parent / 'queue' / 'jobs.py', _home_install.patch_jobs),
                         (CORE.parent / 'queue' / 'worker.py', _home_install.patch_worker)):
         source, crlf = read(file)
@@ -559,6 +565,12 @@ def node():
         runpy.run_path(str(HERE / 'static-pod-install.py'))['check'](text)
         if 'node.staticPod' not in previous['report']:
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.staticPod': 'ok'}}
+        if 'node.thumbnailFallbackFix' not in previous['report']:
+            runpy.run_path(str(HERE / 'vf-thumbnail-fallback-fix-install.py'))['patch_node'](text)
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.thumbnailFallbackFix': 'ok'}}
+        if 'node.proxyHold' not in previous['report']:
+            runpy.run_path(str(HERE / 'proxy-hold-install.py'))['patch_node'](text)
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.proxyHold': 'ok'}}
         if 'node.planetOrbit' not in previous['report']:
             runpy.run_path(str(HERE / 'planet-orbit-install.py'))['patch_node'](text)
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.planetOrbit': 'ok'}}
@@ -696,6 +708,12 @@ def node():
         text = runpy.run_path(str(HERE / 'static-pod-install.py'))['patch_node'](text)
         text = runpy.run_path(str(HERE / 'planet-orbit-install.py'))['patch_node'](text)
         note('node.planetOrbit', True)
+        # 2026-12-13 owner: Openlux gpt-image-2.5-flare (16:9) before Kie Nano Banana for thumbnails.
+        text = runpy.run_path(str(HERE / 'vf-thumbnail-fallback-fix-install.py'))['patch_node'](text)
+        note('node.thumbnailFallbackFix', True)
+        # 2026-12-13 owner: stop ClipVault work for an hour when 10 or fewer healthy proxies are left.
+        text = runpy.run_path(str(HERE / 'proxy-hold-install.py'))['patch_node'](text)
+        note('node.proxyHold', True)
         note('node.staticPod', True)
         text = runpy.run_path(str(HERE / 'sfx-close-once-install.py'))['patch_node'](text)
         note('node.sfxCloseOnce', True)
@@ -971,6 +989,10 @@ def node():
     text = runpy.run_path(str(HERE / 'static-pod-install.py'))['patch_node'](text)
     text = runpy.run_path(str(HERE / 'planet-orbit-install.py'))['patch_node'](text)
     note('node.planetOrbit', True)
+    text = runpy.run_path(str(HERE / 'vf-thumbnail-fallback-fix-install.py'))['patch_node'](text)
+    note('node.thumbnailFallbackFix', True)
+    text = runpy.run_path(str(HERE / 'proxy-hold-install.py'))['patch_node'](text)
+    note('node.proxyHold', True)
     note('node.staticPod', True)
     text = runpy.run_path(str(HERE / 'sfx-close-once-install.py'))['patch_node'](text)
     note('node.sfxCloseOnce', True)
@@ -1097,6 +1119,9 @@ def ui():
 
 
 if __name__ == '__main__':
+    # Pin GSAP for the Hyperframes CLI on both validation and capture pages.
+    runpy.run_path(str(HERE / 'gsap-local' / 'install.py'))['install'](
+        DIST.parent.parent / 'node_modules' / 'hyperframes' / 'dist' / 'cli.js')
     graphics()
     geomap_isolation()
     fflow()

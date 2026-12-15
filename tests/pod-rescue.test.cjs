@@ -185,3 +185,105 @@ test('free pod slots follow the app job priority (finish-first) before age', asy
   assert.equal(await fresh, 'pod-n1', 'known priority before unknown');
   await L.grant(); assert.equal(await unknown, 'local-u1');
 });
+test('two actual browser places, not twelve generic GPU slots; the rest never leave their local lane',async()=>{
+  const L=lane(), n=native({free:22}),g={available:2};
+  const r=R.createRescue(n,{settings:on,renderWindow:()=>g.available});
+  const jobs=Array.from({length:12},(_,i)=>r.race({jobId:String(i),workload:'animations',
+    runLocal:(s,guard)=>L.run(i,'frameshift',guard(()=>i),{signal:s}),runPod:()=>-1}));
+  assert.equal(r.tick(),2);
+  assert.equal(L.waiters.length,10);
+  g.available=0;assert.equal(r.tick(),0);
+  while(L.waiters.length)await L.grant();
+  assert.deepEqual(await Promise.all(jobs),[-1,-1,2,3,4,5,6,7,8,9,10,11]);
+});
+test('timer cannot erase segment context, including a pod decline back to the same local scheduler',async()=>{
+  const {AsyncLocalStorage}=require('node:async_hooks');
+  const als=new AsyncLocalStorage(), L=lane(), n=native({free:12}), seen=[];
+  const r=R.createRescue(n,{settings:on,renderWindow:()=>1});
+  const sched={run:(...args)=>{seen.push(als.getStore());return L.run(...args);}};
+  const wrapped=R.wrapRendererLane((j,l,label,f,o)=>o.scheduler.run(j,l,f,o.timingMeta),r,{isRemote:()=>false});
+  const p=als.run('segment-7',()=>wrapped('a','frameshift','Custom animation',()=>42,
+    {scheduler:sched,workload:'animations',timingMeta:{taskClass:'animation-render'}}));
+  assert.equal(als.run('timer',()=>r.tick()),1);
+  await tick();assert.deepEqual(seen,['segment-7','segment-7']);
+  assert.equal(L.waiters.length,1);await L.grant();assert.equal(await p,42);
+});
+test('all custom turns before ordinary renders, recovery first, assembly and pins protected',async()=>{
+  let t=1000;const L=lane(),n=native({free:20,jobPriorities:()=>new Map([['pin','4|00|z'],['finish','2|04|x'],['ca','4|19|y'],['normal','4|01|x']])});
+  const r=R.createRescue(n,{settings:on,now:()=>t,renderWindow:()=>1});
+  const chosen=[];
+  const mk=(jobId,custom=false,priority=0)=>r.race({jobId,custom,priority,workload:'animations',
+    runLocal:(s,guard)=>L.run(jobId,'frameshift',guard(()=>jobId),{signal:s}),runPod:()=>chosen.push(jobId)});
+  const promises=[mk('normal'),mk('ca',true),mk('ca',true),mk('ca',true),mk('pin'),mk('finish'),mk('recovery',false,1)];
+  for(let i=0;i<7;i++){assert.equal(r.tick(),1);await tick();t+=9000;}
+  await Promise.all(promises);
+  assert.deepEqual(chosen,['recovery','finish','pin','ca','ca','ca','normal']);
+});
+test('stale or absent capacity never evicts a local waiter; non-static pools keep native capacity',async()=>{
+  let free=0;const L=lane(),n=native({free:5}),r=R.createRescue(n,{settings:on,renderWindow:()=>free});
+  const p=r.race({jobId:'j',workload:'animations',runLocal:(s,g)=>L.run('j','frameshift',g(()=>1),{signal:s}),runPod:()=>2});
+  assert.equal(r.tick(),0);assert.equal(L.waiters.length,1);free=null;assert.equal(r.tick(),1);assert.equal(await p,2);
+});
+test('static capacity: only fresh available, never cumulative reserved; other pools untouched',()=>{
+  const data={pods:[{provider:'Vultr',state:'ready'}],staticRender:{reserved:95,pending:1,fresh:true,available:1}};
+  const host={view:()=>data};
+  assert.equal(R.staticWindow(host),1);
+  data.staticRender.fresh=false;assert.equal(R.staticWindow(host),0);
+  data.pods.push({provider:'RunPod',state:'ready',capabilities:{render:true}});
+  assert.equal(R.staticWindow(host),null);
+  assert.equal(R.staticWindow(null),null);
+});
+test('upgrade retains the original timer and old local requests, new custom wins and can be reverted',async()=>{
+  const n=native({free:20,isRemote:()=>false}), L=lane();
+  const r=R.createRescue(n,{settings:on}), before=r.tick;
+  const timer=()=>r.tick();
+  const api={version:R.VERSION,rescue:r,timer,tick:r.tick,stats:r.stats};
+  const old=r.race({jobId:'old',workload:'animations',runLocal:(s,g)=>L.run('old','frameshift',g(()=>7),{signal:s}),runPod:()=>0});
+  delete r.entries[0].bound;
+  let remote=false;
+  const orig=(j,l,label,f,o)=>o.scheduler.run(j,remote?'gpuFfmpeg':l,f,o.timingMeta);
+  const oldLane=R.wrapRendererLane(orig,r,n);
+  let fn=oldLane; const od={get:()=>fn,set:v=>{fn=v;}};
+  const opts={api,native:n,od,settings:on,renderWindow:()=>1};
+  const policy=R.upgradeLive(opts);
+  assert.throws(()=>R.upgradeLive(opts));assert.equal(api.timer,timer);
+  const scheduler={run:(j,l,f,o)=>l==='gpuFfmpeg'?f():L.run(j,l,f,o)};
+  const normal=fn('overlay','frameshift','Overlay layer',()=>8,{scheduler,workload:'animations'});
+  const p=fn('ca','frameshift','Custom animation',()=>9,{scheduler,workload:'animations',timingMeta:{taskClass:'animation-render'}});
+  remote=true;assert.equal(timer(),1);assert.equal(await p,9);
+  assert.equal(api.stats().customMoved,1);assert.equal(api.stats().registered,3);
+  assert.equal(api.stats().waiting,2);assert.equal(L.waiters[0].jobId,'old');
+  await L.grant();await L.grant();assert.equal(await old,7);assert.equal(await normal,8);
+  assert.equal(api.stats().local,2);assert.equal(policy.undo(),true);
+  assert.equal(fn,oldLane);assert.equal(r.tick,before);assert.equal(api.timer,timer);
+});
+test('upgrade v2 during active pod work; disappearance preserves original local waiters',async()=>{
+  const n=native({free:20,isRemote:()=>false}),L=lane();
+  const r=R.createRescue(n,{settings:on,renderWindow:()=>1});
+  const oldPolicy={version:2},base=r.stats;
+  r.policy=oldPolicy;r.stats=()=>({...base(),policy:2});
+  const api={version:R.VERSION,rescue:r,timer:()=>r.tick(),tick:r.tick,stats:r.stats};
+  let fn=R.wrapRendererLane(()=>{},r,n),release;
+  const od={get:()=>fn,set:v=>{fn=v;}};
+  const local=[],pod=[];
+  const mk=(jobId,custom)=>r.race({jobId,custom,workload:'animations',
+    runLocal:(s,g)=>L.run(jobId,'frameshift',g(()=>local.push(jobId)),{signal:s}),
+    runPod:()=>{pod.push(jobId);return new Promise(ok=>{release=ok;});}});
+  const done=[mk('ordinary',false),mk('ca1',true),mk('ca2',true)];
+  assert.equal(api.timer(),1);await tick();
+  assert.deepEqual(pod,['ca1']);
+  const opts={api,native:n,od,settings:on,renderWindow:()=>0};
+  const policy=R.upgradeLive(opts);
+  assert.equal(api.stats().policy,3);assert.equal(api.stats().waiting,2);
+  assert.equal(api.stats().customMoved,1);assert.equal(api.stats().maxStaticBatch,1);
+  assert.throws(()=>R.upgradeLive(opts));
+  release(1);await tick();n.free=0;n.present=false;n.poolOn=()=>false;
+  done.push(mk('ca3',true));
+  for(let i=0;i<5;i++)assert.equal(api.timer(),0);
+  assert.equal(api.stats().pod,1);assert.equal(api.stats().registered,4);
+  for(let i=0;i<3;i++)await L.grant();
+  await Promise.all(done);
+  assert.deepEqual(local,['ordinary','ca2','ca3']);assert.equal(api.stats().waiting,0);
+  assert.equal(api.stats().local,3);assert.equal(api.stats().errors,0);
+  assert.equal(policy.undo(),true);assert.equal(r.policy,oldPolicy);
+});

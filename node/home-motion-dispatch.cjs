@@ -234,6 +234,8 @@ function install(deps){
   };
   Object.assign(wrapped,run);wrapped.__vfHomeMotion=true;scheduler.run=wrapped;
   require('./home-motion-recovery-order.cjs').install({queue:q,scheduler,getState,getContext});
+  if(deps.priority)require('./motion-priority.cjs').install({queue:q,scheduler,getState,getContext,priority:deps.priority});
+  if(deps.priority)require('./motion-aging.cjs').install({queue:q,getState,priority:deps.priority});
   const stats=scheduler.stats;
   scheduler.stats=function(...args){const result=q.serverView(()=>stats.apply(this,args));if(result.render)result.render.homeMotion=q.stats();return result;};
   let migrated=0;

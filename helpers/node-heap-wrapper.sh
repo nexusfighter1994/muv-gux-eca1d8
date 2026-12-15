@@ -10,6 +10,8 @@
 # Rollback: mv /usr/local/bin/node.real /usr/local/bin/node
 case " $* " in
   *" dist/index.mjs "*) : "${VF_TRANSITION_BAKE_CONCURRENCY:=4}"; export VF_TRANSITION_BAKE_CONCURRENCY
+    # Native scene switch wins over old per-video 3D shares. Does not affect GeoMap.
+    : "${VIDFORGE_THREE_D:=0}"; export VIDFORGE_THREE_D
     # vf-api-env-defaults-v1 (30.11. Claude): values that were only set hot in the running API and in docker-compose.apps.yml;
     # an API restart inside the container lost them. Defaults for the API process, the container env wins.
     : "${VIDFORGE_ANIMATION_SEGMENT_CONCURRENCY:=24}"; export VIDFORGE_ANIMATION_SEGMENT_CONCURRENCY

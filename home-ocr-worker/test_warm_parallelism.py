@@ -40,7 +40,7 @@ class ParallelismTests(unittest.TestCase):
     def test_parent_slots_cold_fallback_and_owned_deadlines_are_unchanged(self):
         text=TARGET.read_text()
         self.assertIn('self.slots = threading.BoundedSemaphore(OCR_SLOTS)',text)
-        self.assertIn('OCR_SLOTS = 4',text)
+        self.assertIn('OCR_SLOTS = 6',text)
         self.assertIn("RapidOcrEngine(max_instances=2), workers=2)",text)
         self.assertIn("if remaining<=0: raise TimeoutError('OCR deadline')",text)
         self.assertIn('if proc.poll() is None: proc.kill()',text)

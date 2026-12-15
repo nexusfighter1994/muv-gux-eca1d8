@@ -28,7 +28,7 @@ addresses or licenses. Placeholders such as `YOUR.SERVER.IP`, `server_ed25519` a
   stock VidForge Docker image at build time (`Dockerfile` + `apply.py`). The stock code only
   gets thin, fingerprinted hooks; our logic lives in `node/`, `fflow/`, `python/`, `ui/`.
   - Pinned upstream base: `afflicted9436/tayzu31t3@sha256:065a31662def3cb98bd06d20c5aff62fc431faf231fc0e89b9a589b267cac057`
-    (native version `2026.12.08.13`, hook contract `vf-custom-85-20261212`; update notes in `RELEASE-20261212.md`).
+    (native version `2026.12.08.13`, hook contract `vf-custom-87-20261213`; update notes in `RELEASE-20261212.md`).
   - All modules and engine installers (through 2026-11-28) live in `vf-custom` (`apply.py`,
     `Dockerfile`, `*-install.py`, `node/`, `fflow/`, `bin/`, `tests/`).
 - **Optional Home PC offload**: a Windows PC with an NVIDIA GPU, connected to the server through
@@ -113,8 +113,11 @@ OCR worker needs the engine's `app/` folder from **your own image**:
 | FFmpeg (trims, compositions, NVENC) | `home-ffmpeg-worker/ffmpeg/pc_ffmpeg_worker.py` | your PC Boost start script / watchdog |
 | Graphics / Motion / camera / alpha | `home-graphics-worker/` | its start script |
 | Motion validation | `home-motion-validation-worker/` | `start.ps1` |
-| OCR (RapidOCR, CPU) | `home-ocr-worker/` (`requirements.txt`, `OCR_SLOTS` in `service.py` + `warm_pool.py`, ours: 4) | `start.ps1` (also starts `start-warm.ps1`) |
+| OCR (RapidOCR; text detection of all workers in one GPU process `det_host.py`, recognition on CPU) | `home-ocr-worker/` (`requirements.txt`, `OCR_SLOTS` in `service.py` + `warm_pool.py`, ours: 6; off switch for the GPU detection: file `ocr-det-host-off`) | `start.ps1` (also starts `start-warm.ps1`) |
 | Health tunnel supervisor | `home-health-tunnel/` | dot-sourced by the start scripts |
+| Main launcher: starts/restarts the FFmpeg worker (port 18191) and the SigLIP service (18194), keeps the main tunnel (18191/18194) | `home-boost/start-home-boost.ps1` with `home-boost/ffmpeg/start.ps1` and `home-boost/siglip/start.ps1`. Put them in ONE folder next to `private/pc-boost-token.txt`; `ffmpeg/` also holds the files of `home-ffmpeg-worker/ffmpeg/`, `siglip/` your own SigLIP service and weights (not in this repo) | Task Scheduler at logon |
+| Control tunnel 18291 and bulk tunnels 18391/18491/18591 | `home-boost/control-tunnel.ps1`, `home-boost/bulk-tunnels.ps1` (started by the main launcher) | - |
+| Tunnel watchdog: restarts a tunnel script that died while its forward is missing | `home-boost/tunnel-watchdog.ps1` | Task Scheduler, every minute |
 
 Tunnels (Home PC opens them with the SSH key):
 - TCP forwards: control/health ports (ours: 18191 ffmpeg worker, 18194 SigLIP, 18291 control)
@@ -122,6 +125,8 @@ Tunnels (Home PC opens them with the SSH key):
 - Unix sockets inside the server's data volume `runtime/` folder: `home-ocr.sock`,
   `home-motion-validation.sock` and the health sockets used by `home-health-tunnel/`.
 - Replace `YOUR.SERVER.IP`, the key name and `C:/Users/user/` in the `*.ps1` files.
+
+Every SSH call in these scripts carries `ServerAliveInterval` (also the short 'free stale forward' calls), so a short internet drop at home cannot hang a script.
 
 Run each start script once per logon (Task Scheduler). Every script holds a mutex, so a second
 copy exits; never start workers by hand next to the supervisor. To restart one worker, stop
@@ -158,7 +163,10 @@ Write them as uid 10001, mode 644, via a temp file plus rename.
 | `/custom` scheduling: earlyPhasePriority | on (default) | Videos before segment rendering go first |
 | `vf-media-fixes.json` (media-fixes-v1) | all on | Fish Audio TTS waits and retries transient errors (15/30/60 s, then 120 s, max 6 h; 4xx fails at once); Openlux gpt-image-2.5/2.6 joins the native-alpha path with transparent PNG; primary matte model lucataco/remove-bg, Bria stays the fallback |
 | `vf-static-pod.json` (static-pod-v1, optional) | `{"enabled":true,"host":"<ip>","slots":16,"renderTimeoutFactor":4,"reenableRender":true,"reenableMin":15}` | A fixed GPU server running the stock pod image is used like a RunPod pod (see Lessons 2026-12, "Fixed GPU pod"); key file `vf-static-pod.key` (0600) |
+| `gsap-local/` (Hyperframes renders) | needs `gsap-local/gsap.min.js` = GSAP 3.15.1 `dist/gsap.min.js` from npm (not in this repo, GreenSock licence); `install.py` refuses any other file (sha256) | Local GSAP inside the render child |
 | `vf-ffmpeg-shim.d/<rule>` flag files | `cam-veryfast` present | `bin/ffmpeg-shim.sh` (installed as `/usr/local/bin/ffmpeg`): camera-move renders from raw frames use x264 `veryfast` instead of `fast` (-48 % CPU per video second, same quality gate) |
+| `vf-home-away-pod.json` (home-away-pod v1.5, `node/home-away-pod.cjs`, started from `node/home-siglip.mjs`) | `{"enabled":true,"ocrSlots":8,"rankSlots":6,"assistSlots":6}` | Home SigLIP/OCR calls the Home PC refuses for a moment (503/429, fetch failed) are asked again after 2-20 s, and recoveries go to the Home PC instead of the single native server slot. Without it 62 of 72 SigLIP places once sat in recovery and OCR stood still for 9 min |
+| `SCENE_NVDEC` in `fflow/pc_scene_graphics_cli.py` | `False` | Home scene detection always on the Home CPU lane. On a busy GPU the NVDEC lane took p50 76 s vs 20 s and held a Home CPU lease meanwhile; refused scenes park a Home dispatch slot each |
 
 Server ffmpeg lane: 16 on a 16-core server. Lowering it made everything slower; when things
 time out under load, raise timeouts instead of lowering parallelism.
@@ -208,7 +216,7 @@ script in `/opt/aufsetzen/claude-watch/`). Runs every minute on the server, so i
 
 - The server sshd does not probe its clients (`ClientAliveInterval 0`). After a power cut at home the SSH forwards
   stay bound to dead sessions for 15 min up to ~2 h: requests hang instead of failing, and Home cannot bind again.
-- A forward counts as dead only when its probe timed out in 3 runs in a row AND the Home end of that SSH connection
+- A forward counts as dead only when its probe timed out in 2 runs in a row (3 until 15.12.2026) AND the Home end of that SSH connection
   sent nothing for more than 60 s. Then the owning sshd session is ended. A refused or slow-but-alive answer never counts.
 - Memory guard: kernel OOM in the last 5 min, or MemAvailable below 8192 MB for 10 runs -> `maxRecovering` back to 2.
 - Log `/var/log/vf-home-watchdog.log` (changes only: `HOME AWAY`, `HOME BACK`, kills). Off: `touch
@@ -300,6 +308,23 @@ list and private folder path to your setup before the first use.
   found nothing in 300 failure records; size, hash and ffprobe checks stay, the full decode is sampled.
 
 ### Lessons 2026-12
+
+- **A refused Home call can block more than itself.** Every scene detection or SigLIP ranking the Home PC refuses becomes a
+  recovery that waits for a few server places AND holds a Home dispatch slot; waiting recoveries also lower the Home
+  limit. In one night 13 parked recoveries cut Home from 48 to 35 jobs and throughput from 14 to 8.7 segments/min.
+  Fix the refusal (less CPU per job, retry briefly) instead of adding server places.
+- **Lean scene detection (`pod-fflow/lean_scenes_patch.py`).** Patches your own FFlow `scenes.py` (server, pod or the Home
+  PC's `native-camera/scenes_native.py`, only the tested stock file): identical shots, 40-55 % less CPU per detection.
+  Update the Home graphics `runtime.json` `files` hash of `scenes_native.py` in the same moment.
+- **Do not attach a debugger breakpoint to a busy API.** A breakpoint-based hot patch reported milliseconds but stopped
+  the event loop for 59 s. Use a plain evaluate and keep handles on `globalThis`.
+- **Bound in-process caches.** The SQL row cache (`node/vf-queue-turbo.cjs` v3.3) now sweeps expired rows every 30 s and
+  caps each table; it had grown 343 MB in 3 h. Big temporary buffers are released at once (`node/buffer-release.cjs`).
+- **Home line drops.** Every SSH call in the Home tunnel scripts needs `ServerAliveInterval`; a cleanup call without it
+  hung 18 min during a 1-min drop and kept a bulk port closed. The server watchdog now frees dead sessions after 2 probes.
+- **Model choice for vision scoring (15.12.).** Against two strong reference models on 60 real frame calls, Gemini 3.8 Flash,
+  Gemini 3.5 Flash Lite and Gemma 4 31B/26B were clearly worse (deviation 1.28-1.60, 10-18 % of ratings 3+ points off)
+  than DeepSeek V4.1 Flash / Flash 1017 / GPT-6 Luna (0.79-0.84, 2-4 %). Cheaper per call is not cheaper per good answer.
 
 - **Free LLM sources are small.** Measured free DeepSeek V4.1 Flash 1017 offers: daily caps of ~250 calls,
   weekly allowances of ~350 calls, 1 request at a time per account, or 4 at once with a 2-min queue. A

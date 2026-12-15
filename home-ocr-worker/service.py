@@ -22,7 +22,7 @@ MODELS = {
     'ch_PP-OCRv4_det_infer.onnx': 'd2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9',
 }
 WARM_IMAGE_WORKERS = 4
-OCR_SLOTS = 4  # parallel OCR requests; vf-custom 2026-11-15, owner: "Mehr ocr am pc? Mach" (was 2: ~440/h got 429 busy)
+OCR_SLOTS = 6  # parallel OCR requests; 6 since 2026-12-14 (detection on the GPU, ~2 CPU threads for all; 250 waiting, pod gone); vf-custom 2026-11-15, owner: "Mehr ocr am pc? Mach" (was 2: ~440/h got 429 busy)
 # vf-custom:ocr-rec-batch-v1 (2026-11-29, owner: "Bei ocr gibts kein improvment? Lass dir was einfallen").
 # RapidOCR stacks up to 6 text lines per recognition call. On this CPU a stack of 3-6 lines runs 5-7x slower per line
 # than single lines (5 lines at width ~620: ~2.3 s stacked, ~65 ms each alone; measured with the same ONNX session).
@@ -46,6 +46,9 @@ REC_BATCH = 1
 #              for one worker on the 78 test images)
 #   --gpu-rec  detection on the CPU, recognition on the GPU, 4 workers sharing one recognition session (80 MiB;
 #              CPU 131 s vs 184 s, wall 43.8 s vs 57.5 s against the plain CPU child on the 78 test images)
+# vf-custom:ocr-gpu-v3 (2026-12-14): detection of ALL children runs in one GPU process, see det_host.py. A '--gpu-rec' child
+# uses it when warm_pool passes its address through the environment; each picture falls back to the child's own CPU
+# detection session if the host does not answer.
 GPU_DML = Path(os.environ.get('VF_OCR_DML') or ROOT.parent.parent / 'home-ocr' / 'ort-dml')
 
 
@@ -67,9 +70,13 @@ def serialize_dml_runs():
     session_class.__call__ = locked_call
 
 
-def gpu_engine(engine_class, det_limit_type, det_on_gpu=True, workers=WARM_IMAGE_WORKERS):
-    """Engine whose RapidOCR instances share one DirectML session for recognition (and detection if det_on_gpu)."""
+def gpu_engine(engine_class, det_limit_type, det_on_gpu=True, workers=WARM_IMAGE_WORKERS, link=None):
+    """Engine whose RapidOCR instances share one DirectML session for recognition (and detection if det_on_gpu).
+    link: det_host.Link, then detection goes to the shared GPU process."""
     serialize_dml_runs()
+    if link is not None:
+        from det_host import RemoteDetector, fast_preprocess
+        fast_preprocess()
 
     class GpuEngine(engine_class):
         _shared = None
@@ -91,6 +98,8 @@ def gpu_engine(engine_class, det_limit_type, det_on_gpu=True, workers=WARM_IMAGE
                         instance.text_det.infer = self._shared[0]
                     instance.text_rec.session = self._shared[1]
             instance.text_rec.rec_batch_num = REC_BATCH
+            if link is not None:
+                instance.text_det.infer = RemoteDetector(instance.text_det.infer, link)
             return instance
 
     return GpuEngine(max_instances=workers)
@@ -168,6 +177,8 @@ def child(use_pool=True):
 
 def warm_child(owner_pid, gpu=False, gpu_rec=False):
     from warm_pool import CONTRACT as WARM_CONTRACT, watch_parent
+    from det_host import normal_priority
+    normal_priority()  # Task Scheduler starts everything BelowNormal; the b-roll chain waits for these small jobs
     watch_parent(owner_pid, lambda: os._exit(0))
     import asyncio
     from types import SimpleNamespace
@@ -180,14 +191,23 @@ def warm_child(owner_pid, gpu=False, gpu_rec=False):
     from app.schemas import OcrRequest
     models = verify_models()
     RapidOcrEngine = tuned(RapidOcrEngine)
-    engine, workers = None, WARM_IMAGE_WORKERS
+    engine, workers, link = None, WARM_IMAGE_WORKERS, None
+    if gpu == 'rec':
+        from det_host import CONTRACT as DET_CONTRACT, Link
+        link = Link.from_env()
     if gpu:
         try:
             from app.ocr import DET_LIMIT_TYPE
-            engine = gpu_engine(RapidOcrEngine, DET_LIMIT_TYPE, det_on_gpu=gpu == 'full')
+            engine = gpu_engine(RapidOcrEngine, DET_LIMIT_TYPE, det_on_gpu=gpu == 'full', link=link)
             engine.prepare()
+            if link is not None:
+                try:
+                    if link.ping().get('contract') == DET_CONTRACT:
+                        gpu = 'full'
+                except Exception:
+                    pass  # host not up yet: CPU detection until it answers
         except Exception:
-            engine, gpu = None, False
+            engine, gpu, link = None, False, None
     if engine is None:
         engine = RapidOcrEngine(max_instances=WARM_IMAGE_WORKERS)
         engine.prepare()
@@ -200,12 +220,15 @@ def warm_child(owner_pid, gpu=False, gpu_rec=False):
             raise ValueError('Body limit')
         body = validate_body(json.loads(raw))
         service = OcrService(SimpleNamespace(internal_token='', fflow_base_url=''), engine, workers=workers)
+        on_cpu = link.local if link else 0
         result = asyncio.run(service.run(OcrRequest.model_validate(body)))
         if gpu and engine_failed(result):
-            engine, gpu = RapidOcrEngine(max_instances=WARM_IMAGE_WORKERS), False
+            engine, gpu, link = RapidOcrEngine(max_instances=WARM_IMAGE_WORKERS), False, None
             engine.prepare()
             service = OcrService(SimpleNamespace(internal_token='', fflow_base_url=''), engine, workers=workers)
             result = asyncio.run(service.run(OcrRequest.model_validate(body)))
+        if link is not None:
+            gpu = 'full' if link.local == on_cpu else 'rec'  # detection of this request: all on the GPU host or not
         result['_backend'] = {'full': 'gpu', 'rec': 'gpu-rec'}.get(gpu, 'cpu')  # warm_pool counts and removes it
         print(json.dumps(result, allow_nan=False), flush=True)
 
@@ -443,6 +466,8 @@ def main():
     if args.child:child(use_pool=not args.cold);return
     token=Path(args.token_file).read_text().strip()
     if len(token)<16:raise RuntimeError('Token unavailable')
+    from det_host import normal_priority
+    normal_priority()
     server=ThreadingHTTPServer(('127.0.0.1',args.port),Handler)
     server.daemon_threads=True;server.state=State(token)
     server.serve_forever(poll_interval=.5)

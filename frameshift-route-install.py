@@ -74,6 +74,20 @@ def patch_node(text):
 
 
 MOTION_MARKER = '/* vf-custom:home-motion-admission-v1 */'
+PRIORITY_DEPS = 'priority:{getChoose:()=>xAr,setChoose:v=>{xAr=v},getClaim:()=>Vhc,setClaim:v=>{Vhc=v},canAdmit:(...a)=>gH(...a)},'
+
+
+def priority_patch(text):
+    for anchor in ('function xAr(e,t,r,n){let o=null;for(let i of t.waiters)',
+                   'function Vhc(e,t,r,{boosted:n=!1,oneOffPass:o=!1,finishingBoost:i=!1}={})',
+                   'Vhc(e,t,d,{boosted:l,oneOffPass:u,finishingBoost:p})'):
+        if text.count(anchor) != 1:
+            raise RuntimeError('Motion priority anchor changed: ' + anchor)
+    old = '__vfCustom.installHomeMotionAdmission(' + motion_dependencies()
+    new = old.replace('{scheduler:Oe,', '{scheduler:Oe,' + PRIORITY_DEPS)
+    if text.count(old) + text.count(new) != 1:
+        raise RuntimeError('Motion priority dependencies changed')
+    return text.replace(old, new, 1)
 
 
 def motion_dependencies():
@@ -92,14 +106,14 @@ def patch_motion_admission(text):
     if MOTION_MARKER in text:
         if text.count(MOTION_MARKER) != 1:
             raise RuntimeError('Duplicate Motion admission hook')
-        return text
+        return priority_patch(text)
     for anchor in ('function Vhc(e,t,r,{boosted:n=!1,oneOffPass:o=!1,finishingBoost:i=!1}={})', 'function gH(e,t,r,n=e,o=dgt(t),i=!1)',
                    'async function Nhe(e,t,r,n=e,o=!1,i=!1,a,s=!1)', 'function Wte({resourceKey:e,opKey:t=null,quality:r=null,jobId:n=null}={})',
                    'function W8()', 'boosted:T?.homeScope||!!T?.boosted', 'resourceKey:k.boosted&&typeof k.boosted==="object"?"ffmpegHome":a'):
         if text.count(anchor) != 1:
             raise RuntimeError('Required Motion admission anchor changed: '+anchor)
     # Load after native scheduler/slot sampler and the existing Frameshift route.
-    return text + ('\n'+MOTION_MARKER+';{let timer;const connect=()=>{try{if(!globalThis.__vfFrameshiftRoute||!sgt)return;'
+    return priority_patch(text + ('\n'+MOTION_MARKER+';{let timer;const connect=()=>{try{if(!globalThis.__vfFrameshiftRoute||!sgt)return;'
                    '__vfCustom.installHomeMotionAdmission('+motion_dependencies()+');clearInterval(timer);'
                    '__vfCustom.report("homeMotionAdmission",true)}catch(e){clearInterval(timer);'
-                   '__vfCustom.report("homeMotionAdmission",false,String(e))}};timer=setInterval(connect,1000);timer.unref();connect()}\n')
+                   '__vfCustom.report("homeMotionAdmission",false,String(e))}};timer=setInterval(connect,1000);timer.unref();connect()}\n'))

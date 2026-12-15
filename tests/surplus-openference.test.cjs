@@ -8,20 +8,20 @@ const deep = { provider: 'surplus', id: 'surplus', model: 'deepseek-v4.1-flash',
 const luna = { provider: 'surplus', id: 'surplus', model: 'gpt-5.6-luna', effort: 'medium' };
 const cli = { provider: 'cli-proxy', id: 'cliProxy', model: 'gpt-6.1-sol' };
 const img = [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:x' } }] }];
-const settings = id => ({ ...M.EXTRA_DEFAULTS, ...(id === 'openference' ? { retries: 0, maxConcurrent: 5 } : {}) });
+const settings = id => ({ ...M.EXTRA_DEFAULTS, freeFirst: false, ...(id === 'openference' ? { retries: 0, maxConcurrent: 5 } : {}) });
 
 test('v14: Runcrate goes first, then Openference, in front of ds1017, on Luna text and DeepSeek vision chains', () => {
   assert.deepEqual(M.EXTRA_KEYS.slice(0, 8).map(k => k.id), ['cheapllm', 'vultr', 'runcrate', 'openference', 'freemodel', 'llmtr', 'vultrpaid', 'ds1017']);
-  const text = M.withExtraKeyLegs([luna, cli], { has: () => true, settings });
+  const text = M.withExtraKeyLegs([luna, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id), settings });
   assert.deepEqual(text.map(l => l.surplusKey || l.provider), ['cheapllm', 'vultr', 'runcrate', 'openference', 'freemodel', 'llmtr', 'vultrpaid', 'ds1017', 'cphydrogen', 'cpgemini38', 'numesflash', 'numesergo', 'third', 'tokenharbor', 'fourth', 'fifth', 'surplus', 'freepi', 'cli-proxy']);
   assert.equal(text[0].model, 'deepseek-v4.1-flash-1017');
-  const vision = M.withExtraKeyLegs([deep, cli], { has: () => true, settings, pipeline: 'vision' });
+  const vision = M.withExtraKeyLegs([deep, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id), settings, pipeline: 'vision' });
   assert.deepEqual(vision.slice(0, 4).map(l => l.surplusKey), ['cheapllm', 'vultr', 'runcrate', 'openference']);
-  const noRun = M.withExtraKeyLegs([luna, cli], { has: id => id !== 'runcrate' && id !== 'vultr' && id !== 'cheapllm', settings });
+  const noRun = M.withExtraKeyLegs([luna, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id) && id !== 'runcrate' && id !== 'vultr' && id !== 'cheapllm', settings });
   assert.equal(noRun[0].surplusKey, 'openference', 'no CheapLLM/Vultr/Runcrate key file: Openference first');
-  const noKey = M.withExtraKeyLegs([luna, cli], { has: id => id !== 'openference' && id !== 'freemodel' && id !== 'llmtr' && id !== 'runcrate' && id !== 'cheapllm' && !id.startsWith('vultr'), settings });
+  const noKey = M.withExtraKeyLegs([luna, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id) && id !== 'openference' && id !== 'freemodel' && id !== 'llmtr' && id !== 'runcrate' && id !== 'cheapllm' && !id.startsWith('vultr'), settings });
   assert.equal(noKey[0].surplusKey, 'ds1017', 'no key files: no free legs');
-  const off = M.withExtraKeyLegs([luna, cli], { has: () => true, settings: id => ({ ...settings(id), enabled: id !== 'openference' && id !== 'freemodel' && id !== 'llmtr' && id !== 'runcrate' && id !== 'cheapllm' && !id.startsWith('vultr') }) });
+  const off = M.withExtraKeyLegs([luna, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id), settings: id => ({ ...settings(id), enabled: id !== 'openference' && id !== 'freemodel' && id !== 'llmtr' && id !== 'runcrate' && id !== 'cheapllm' && !id.startsWith('vultr') }) });
   assert.equal(off[0].surplusKey, 'ds1017', 'knobs enabled false: no free legs');
 });
 
@@ -156,17 +156,17 @@ test('knob: maxConcurrent is read and bounded; the Openference defaults are 0 re
 });
 
 test('v15: Token Harbor (free plain V4.1 Flash) runs right after the Surplus 1017 leg, before the paid Surplus keys', () => {
-  const text = M.withExtraKeyLegs([luna, cli], { has: () => true, settings });
+  const text = M.withExtraKeyLegs([luna, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id), settings });
   const ids = text.map(l => l.surplusKey || l.provider);
   assert.equal(ids.indexOf('third'), ids.indexOf('numesergo') + 1, 'v18: the 98 % key right after the free Numes legs');
   assert.equal(ids.indexOf('tokenharbor'), ids.indexOf('third') + 1);
   assert.equal(ids.indexOf('fourth'), ids.indexOf('tokenharbor') + 1);
   assert.equal(text[ids.indexOf('tokenharbor')].model, 'deepseek-v4.1-flash');
-  const vision = M.withExtraKeyLegs([deep, cli], { has: () => true, settings, pipeline: 'vision' });
+  const vision = M.withExtraKeyLegs([deep, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id), settings, pipeline: 'vision' });
   assert.ok(vision.some(l => l.surplusKey === 'tokenharbor'), 'vision chains too');
-  const noKey = M.withExtraKeyLegs([luna, cli], { has: id => id !== 'tokenharbor', settings });
+  const noKey = M.withExtraKeyLegs([luna, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id) && id !== 'tokenharbor', settings });
   assert.ok(!noKey.some(l => l.surplusKey === 'tokenharbor'), 'no key file: no leg');
-  const off = M.withExtraKeyLegs([luna, cli], { has: () => true, settings: id => ({ ...settings(id), enabled: id !== 'tokenharbor' }) });
+  const off = M.withExtraKeyLegs([luna, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id), settings: id => ({ ...settings(id), enabled: id !== 'tokenharbor' }) });
   assert.ok(!off.some(l => l.surplusKey === 'tokenharbor'), 'knob enabled false: no leg');
 });
 
@@ -197,7 +197,7 @@ test('v15c: knob marketSkipSec brings a market skip back (0-600 s); default none
 });
 
 test('v16: the 98 % key runs right after 1017 with the chain model (Luna on text), 1 + 3 tries; marketRetry retries a dry market', async () => {
-  const text = M.withExtraKeyLegs([luna, cli], { has: () => true, settings });
+  const text = M.withExtraKeyLegs([luna, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id), settings });
   const third = text.find(l => l.surplusKey === 'third');
   assert.equal(third.model, 'gpt-5.6-luna', 'Luna on text chains');
   const calls = [], waits = [];
@@ -218,11 +218,11 @@ test('v16: the 98 % key runs right after 1017 with the chain model (Luna on text
 });
 
 test('v17: cli-proxy Gemini legs (hydrogen, then 3.8 flash) right after 1017, before the 98 % key and every V4.1 Flash leg', async () => {
-  const text = M.withExtraKeyLegs([luna, cli], { has: () => true, settings });
+  const text = M.withExtraKeyLegs([luna, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id), settings });
   const ids = text.map(l => l.surplusKey || l.provider);
   assert.deepEqual(ids.slice(ids.indexOf('ds1017'), ids.indexOf('ds1017') + 6), ['ds1017', 'cphydrogen', 'cpgemini38', 'numesflash', 'numesergo', 'third']);
   assert.ok(ids.indexOf('cpgemini38') < ids.indexOf('tokenharbor'));
-  const vision = M.withExtraKeyLegs([deep, cli], { has: () => true, settings, pipeline: 'vision' });
+  const vision = M.withExtraKeyLegs([deep, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id), settings, pipeline: 'vision' });
   const vids = vision.map(l => l.surplusKey || l.provider);
   assert.ok(vids.indexOf('cphydrogen') > vids.indexOf('ds1017') && vids.indexOf('cpgemini38') < vids.indexOf('third'), 'vision: before the Flash legs');
   let seen = null;
@@ -249,14 +249,14 @@ test('v17d: cli-proxy Gemini "No capacity available" pauses 60 s, "Verify your a
 });
 
 test('v18: Numes free Flash + Ergo on Luna text chains only, after the Gemini legs and before every paid key', async () => {
-  const text = M.withExtraKeyLegs([luna, cli], { has: () => true, settings });
+  const text = M.withExtraKeyLegs([luna, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id), settings });
   const ids = text.map(l => l.surplusKey || l.provider);
   assert.deepEqual(ids.slice(ids.indexOf('cpgemini38'), ids.indexOf('cpgemini38') + 4), ['cpgemini38', 'numesflash', 'numesergo', 'third']);
-  const vision = M.withExtraKeyLegs([deep, cli], { has: () => true, settings, pipeline: 'vision' });
+  const vision = M.withExtraKeyLegs([deep, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id), settings, pipeline: 'vision' });
   assert.ok(!vision.some(l => /^numes/.test(l.surplusKey || '')), 'no image input at Numes: never on vision chains');
-  const unknown = M.withExtraKeyLegs([deep, cli], { has: () => true, settings });
+  const unknown = M.withExtraKeyLegs([deep, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id), settings });
   assert.ok(!unknown.some(l => /^numes/.test(l.surplusKey || '')), 'not on DeepSeek-first chains with unknown pipeline either');
-  const noKey = M.withExtraKeyLegs([luna, cli], { has: id => !id.startsWith('numes'), settings });
+  const noKey = M.withExtraKeyLegs([luna, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id) && !id.startsWith('numes'), settings });
   assert.ok(!noKey.some(l => /^numes/.test(l.surplusKey || '')), 'no key file: no leg');
   let seen = null;
   const req = M.wrapSurplusRequest(async args => { seen = args; return 'ok'; }, { readKey: () => null, readExtra: id => (id.startsWith('numes') ? 'nm-test-key-000000000000000' : null) });
@@ -270,14 +270,14 @@ test('v18: Numes free Flash + Ergo on Luna text chains only, after the Gemini le
   assert.equal(seen.payload.model, 'amazon/ergo-1.0:free');
   assert.ok(M.NUMES_FLASH.model.endsWith(':free') && M.NUMES_ERGO.model.endsWith(':free'), 'only free IDs');
   const now = Date.parse('2026-12-08T09:00:00Z');
-  assert.equal(M.quotaSkipMs({ detail: { status: 429, body: '{"error":{"message":"provider capacity is exhausted"}}' } }, now), 10000, '429 capacity: short skip');
+  assert.equal(M.quotaSkipMs({ detail: { status: 429, body: '{"error":{"message":"provider capacity is exhausted"}}' } }, now), 0, '429 capacity: no skip, the leg retries (v25f)');
 });
 
 test('v20: CheapLLM (free beta 1017) goes first on text and vision chains; its URL, key and model', async () => {
   assert.equal(M.EXTRA_KEYS[0].id, 'cheapllm');
-  const text = M.withExtraKeyLegs([luna, cli], { has: () => true, settings });
+  const text = M.withExtraKeyLegs([luna, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id), settings });
   assert.equal(text[0].surplusKey, 'cheapllm');
-  const vision = M.withExtraKeyLegs([deep, cli], { has: () => true, settings, pipeline: 'vision' });
+  const vision = M.withExtraKeyLegs([deep, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id), settings, pipeline: 'vision' });
   assert.equal(vision[0].surplusKey, 'cheapllm');
   let seen = null;
   const req = M.wrapSurplusRequest(async args => { seen = args; return 'ok'; }, { readKey: () => null, readExtra: id => (id === 'cheapllm' ? 'cheap-test-key-000000000000' : null) });
@@ -287,7 +287,7 @@ test('v20: CheapLLM (free beta 1017) goes first on text and vision chains; its U
   assert.equal(seen.apiKey, 'cheap-test-key-000000000000');
   assert.equal(seen.payload.model, 'deepseek-v4.1-flash-1017');
   assert.equal(seen.payload.reasoning_effort, 'high');
-  const off = M.withExtraKeyLegs([luna, cli], { has: () => true, settings: id => ({ ...settings(id), enabled: id !== 'cheapllm' }) });
+  const off = M.withExtraKeyLegs([luna, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id), settings: id => ({ ...settings(id), enabled: id !== 'cheapllm' }) });
   assert.equal(off[0].surplusKey, 'vultr', 'knob enabled false: CheapLLM leg gone');
   assert.equal(M.EXTRA_KEYS[0].defaults.maxConcurrent, 1, 'one request at a time per account');
   const now = Date.parse('2026-12-08T11:50:00Z');
@@ -312,12 +312,12 @@ test('v19c: knob text:false keeps a leg on vision chains only (owner: free Vultr
 });
 
 test('v19: Vultr free 1017 right after Openference, before the paid ds1017 leg, on text and vision chains; only the :free ID', async () => {
-  const text = M.withExtraKeyLegs([luna, cli], { has: () => true, settings });
+  const text = M.withExtraKeyLegs([luna, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id), settings });
   const ids = text.map(l => l.surplusKey || l.provider);
   assert.deepEqual(ids.slice(0, 8), ['cheapllm', 'vultr', 'runcrate', 'openference', 'freemodel', 'llmtr', 'vultrpaid', 'ds1017'], 'v19b: free Vultr first (owner); v20: CheapLLM in front');
-  const vision = M.withExtraKeyLegs([deep, cli], { has: () => true, settings, pipeline: 'vision' });
+  const vision = M.withExtraKeyLegs([deep, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id), settings, pipeline: 'vision' });
   assert.deepEqual(vision.slice(0, 7).map(l => l.surplusKey), ['cheapllm', 'vultr', 'runcrate', 'openference', 'freemodel', 'vultrpaid', 'ds1017'], 'v23: llmtr only on text chains');
-  const paidOff = M.withExtraKeyLegs([luna, cli], { has: () => true, settings: id => ({ ...settings(id), enabled: id !== 'vultrpaid' }) });
+  const paidOff = M.withExtraKeyLegs([luna, cli], { has: id => !['munito', 'apinex', 'beatapi', 'experiential', 'zro'].includes(id), settings: id => ({ ...settings(id), enabled: id !== 'vultrpaid' }) });
   assert.ok(!paidOff.some(l => l.surplusKey === 'vultrpaid') && paidOff.some(l => l.surplusKey === 'vultr'), 'paid leg has its own off switch');
   assert.equal(M.EXTRA_KEYS.find(k => k.id === 'vultr').defaults.maxConcurrent, 4);
   let seen = null;

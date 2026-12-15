@@ -22,24 +22,36 @@
 //      messages on step="thumbnails" from level="error" to level="warn". Real fatal/pauseRun errors
 //      and unexpected exceptions remain untouched.
 //
+// v2 (2026-12-13, owner: "Bau es ein wir nutzen dort auch 2.5", "openlux auch 16:9"): the hot-only v1 was lost with the
+// update of 2026-12-08, so every thumbnail that cli-proxy could not make went straight to Kie Nano Banana (0.02-0.03 $
+// instead of 0.0025 $). Now part of the build (vf-thumbnail-fallback-fix-install.py). New:
+//   - the OpenAI direct route stays out of the pipeline chain unless the knob openaiImages is true (its price is far higher);
+//   - Openlux thumbnails made from a reference image ask for 1536x864 instead of 1536x1024 (stock), so nothing has to be
+//     cropped away; a size rejection is sent once more with the stock size.
+//
 // Live 5s JSON knob: /data/runtime/vf-thumbnail-fallback-fix.json
-//   {"enabled": true, "injectFallbackRoutes": true, "downgradeSkipErrorToWarn": true}
+//   {"enabled": true, "injectFallbackRoutes": true, "downgradeSkipErrorToWarn": true, "openaiImages": false, "native16x9": true}
 // 100% reversible via globalThis.__vfThumbnailFallbackFix.uninstall().
 
 const fs = require('node:fs');
+const { AsyncLocalStorage } = require('node:async_hooks');
 
-const VERSION = 'vf-thumbnail-fallback-fix-v1';
+const VERSION = 'vf-thumbnail-fallback-fix-v2';
 const KNOB = '/data/runtime/vf-thumbnail-fallback-fix.json';
 const DEFAULTS = Object.freeze({
   enabled: true,
   injectFallbackRoutes: true,
   downgradeSkipErrorToWarn: true,
+  openaiImages: false,
+  native16x9: true,
 });
 
 const OPENAI_ID = 'openaiImages';
 const OPENAI_MODEL = 'gpt-image-2';
 const OPENLUX_ID = 'openlux';
-const OPENLUX_DEFAULT_MODEL = 'gpt-image-2';
+const OPENLUX_DEFAULT_MODEL = 'gpt-image-2.5-flare';
+const OPENLUX_EDITS = /^https:\/\/api\.openlux\.ai\/v1\/images\/edits\b/;
+const SIZE_16X9 = '1536x864';
 
 const INSTANCE_RE = /^(.+)#([2-9]|1\d|20)$/;
 const NON_FATAL_SKIP_RE = /^Thumbnail variant [^:]+: (?:every route failed [\u2014\u2013-] skipping without rewriting|generation failed again after SFW rewrite [\u2014\u2013-] skipping this variant)\b/;
@@ -49,9 +61,7 @@ function readKnob(file = KNOB) {
   try {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (raw && typeof raw === 'object') {
-      if (typeof raw.enabled === 'boolean') out.enabled = raw.enabled;
-      if (typeof raw.injectFallbackRoutes === 'boolean') out.injectFallbackRoutes = raw.injectFallbackRoutes;
-      if (typeof raw.downgradeSkipErrorToWarn === 'boolean') out.downgradeSkipErrorToWarn = raw.downgradeSkipErrorToWarn;
+      for (const name of Object.keys(DEFAULTS)) if (typeof raw[name] === 'boolean') out[name] = raw[name];
     }
   } catch {
     // Missing or unreadable knob falls back to defaults.
@@ -112,6 +122,12 @@ function makeStats() {
     wfaDeduped: 0,
     errorDowngraded: 0,
     passThroughEmit: 0,
+    native16x9: 0,
+    sizeRefused: 0,
+    openluxImages: 0,
+    openluxFailed: 0,
+    lastOpenluxAt: null,
+    lastOpenluxError: null,
     lastRoutes: [],
     lastWfaRoutes: [],
     lastDowngradedAt: null,
@@ -143,7 +159,7 @@ function wrapPipelineThumbnailRoutes(origMYn, deps = {}, opts = {}) {
     }
 
     const extra = [];
-    const oiCred = typeof deps.getCredential === 'function' ? deps.getCredential(OPENAI_ID, 'thumbnails') : null;
+    const oiCred = cfg.openaiImages && typeof deps.getCredential === 'function' ? deps.getCredential(OPENAI_ID, 'thumbnails') : null;
     if (oiCred?.apiKey) {
       extra.push({
         id: OPENAI_ID,
@@ -308,6 +324,64 @@ function wrapOesVariant(origOes, opts = {}) {
   return vfThumbnailOesVariant;
 }
 
+// Openlux edits (= with reference image) get a fixed 3:2 size from the stock renderer; the later 16:9 crop then cuts off
+// headlines. Only thumbnail requests in 16:9 are changed, b-roll stills keep the stock size (pan room).
+function wrapOpenluxThumbnailSize({ render, http }, opts = {}) {
+  if (typeof render !== 'function' || typeof http !== 'function') {
+    throw new TypeError('wrapOpenluxThumbnailSize requires render and http functions');
+  }
+  const isActive = opts.isActive || (() => true);
+  const getCfg = opts.getCfg || createConfigReader(opts.knobFile, opts.now);
+  const stats = opts.stats || makeStats();
+  const store = new AsyncLocalStorage();
+
+  async function vfThumbnailRender(args) {
+    if (!isActive() || args?.route?.provider !== OPENLUX_ID || args?.usageMeta?.category !== 'thumbnails') {
+      return render.apply(this, arguments);
+    }
+    try {
+      const wide = args.aspectRatio === '16:9' && getCfg().enabled && getCfg().native16x9;
+      const out = wide
+        ? await store.run({ wide: true }, () => render.apply(this, arguments))
+        : await render.apply(this, arguments);
+      stats.openluxImages++;
+      stats.lastOpenluxAt = new Date().toISOString();
+      return out;
+    } catch (error) {
+      stats.openluxFailed++;
+      stats.lastOpenluxError = String(error?.message || error).slice(0, 240);
+      throw error;
+    }
+  }
+
+  async function vfThumbnailHttp(url, request, ...rest) {
+    const form = request?.form;
+    if (!store.getStore()?.wide || !OPENLUX_EDITS.test(String(url)) || typeof form?.set !== 'function') {
+      return http.call(this, url, request, ...rest);
+    }
+    const stockSize = form.get('size');
+    form.set('size', SIZE_16X9);
+    try {
+      const out = await http.call(this, url, request, ...rest);
+      stats.native16x9++;
+      return out;
+    } catch (error) {
+      const status = Number(error?.detail?.status || /^http_(\d+)$/.exec(error?.code || '')?.[1]);
+      const text = `${error?.message || ''} ${JSON.stringify(error?.detail ?? '')}`;
+      if (status !== 400 || !/size|resolution|dimension/i.test(text) || !stockSize) throw error;
+      stats.sizeRefused++;
+      form.set('size', stockSize);
+      return http.call(this, url, request, ...rest);
+    }
+  }
+
+  for (const [wrapped, original] of [[vfThumbnailRender, render], [vfThumbnailHttp, http]]) {
+    Object.defineProperty(wrapped, '__vfThumbnailFallbackFix', { value: VERSION });
+    Object.defineProperty(wrapped, 'original', { value: original });
+  }
+  return { render: vfThumbnailRender, http: vfThumbnailHttp };
+}
+
 function install({
   getMYn = null,
   setMYn = null,
@@ -315,6 +389,8 @@ function install({
   setWFa = null,
   getOes = null,
   setOes = null,
+  getImage = null,
+  setImage = null,
   deps = {},
   knobFile = KNOB,
   now = Date.now,
@@ -365,6 +441,16 @@ function install({
     }
   }
 
+  let origImage = null;
+  let wrappedImage = null;
+  let imagePatched = false;
+  if (typeof getImage === 'function' && typeof setImage === 'function') {
+    origImage = getImage();
+    wrappedImage = wrapOpenluxThumbnailSize(origImage, sharedOpts);
+    setImage(wrappedImage);
+    imagePatched = true;
+  }
+
   function uninstall() {
     if (!active) return false;
     active = false;
@@ -379,6 +465,7 @@ function install({
     if (oesPatched && typeof setOes === 'function' && origOes) {
       if (typeof getOes !== 'function' || getOes() === wrappedOes) setOes(origOes);
     }
+    if (imagePatched && getImage().render === wrappedImage.render && getImage().http === wrappedImage.http) setImage(origImage);
     if (publishGlobal && globalThis.__vfThumbnailFallbackFix === api) {
       delete globalThis.__vfThumbnailFallbackFix;
     }
@@ -391,6 +478,7 @@ function install({
     mynPatched,
     wfaPatched,
     oesPatched,
+    imagePatched,
     stats,
     wrappedMYn,
     wrappedWFa,
@@ -433,6 +521,7 @@ module.exports = {
   wrapStudioThumbnailRoutes,
   wrapThumbnailEmit,
   wrapOesVariant,
+  wrapOpenluxThumbnailSize,
   attachGuard,
   install,
 };

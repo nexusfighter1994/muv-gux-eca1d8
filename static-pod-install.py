@@ -13,6 +13,12 @@ MARKER = '/* vf-custom:static-pod-v1 */'
 
 # name -> fingerprint that must exist exactly as written for this bundle (2026.12.08.13)
 FINGERPRINTS = {
+    'jBr': r'jBr=new BTi,Fn=\(\)=>jBr\.getStore\(\)',
+    'uKr': r'function jE\(\)\{return uKr\.getStore\(\)\?\.jobId\|\|null\}',
+    'Mhe': r'Mhe=new tHo;',
+    'm6e': r'\{context:m6e,jobs:ER\}=R9i',
+    '_Ct': r'_Ct=new A9i',
+    'ECt': r'ECt=new v9i',
     'Irt': r'function Irt\(e,t=Du\(\)\)\{return t\?\.gpuFfmpegEnabled',
     'fXa': r'async function fXa\(e,t,r,n="compositions",o=null\)\{let i=dXa\[n\]',
     '_Gn': r'async function _Gn\(e,t\)\{try\{return await wt',

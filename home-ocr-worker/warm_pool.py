@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import secrets
 import select
 import socket
 import subprocess
@@ -20,7 +21,7 @@ CONTRACT = 'vf-home-ocr-warm-v1-20261101'
 MAX_BODY = 64*1024*1024
 MAX_REPLY = 2*1024*1024
 ROOT = Path(__file__).resolve().parent
-OCR_SLOTS = 4  # warm workers = parallel OCR requests; keep equal to service.OCR_SLOTS (2026-11-15, was 2)
+OCR_SLOTS = 6  # warm workers = parallel OCR requests; keep equal to service.OCR_SLOTS (2026-12-14, was 4; 2026-11-15: 2)
 # vf-custom:ocr-gpu-v1 (2026-12-03): this many warm children run OCR on the GPU (see service.GPU_DML). One only:
 # each holds ~1.1 GB VRAM on a 6 GB card that already carries ~3.5 GB. File GPU_OFF puts all children back on the CPU.
 GPU_CHILDREN = 1
@@ -28,6 +29,62 @@ GPU_CHILDREN = 1
 # run recognition on the GPU (--gpu-rec, ~80 MiB VRAM each, ~29 % less CPU per child in the 78-image test).
 GPU_REC_CHILDREN = OCR_SLOTS - GPU_CHILDREN
 GPU_OFF = ROOT/'ocr-gpu-off'
+# vf-custom:ocr-gpu-v3 (2026-12-14, owner "Ja wenn du das schaffst dann mach"): one GPU process does the detection of all
+# children (det_host.py, ~960 MiB once instead of per child); the children keep recognition on the GPU. Off: DET_HOST_OFF
+# (the pool restarts itself in the v2 layout: 1 full child, 3 recognition-only).
+DET_HOST_OFF = ROOT/'ocr-det-host-off'
+DET_STUCK_SEC = 45  # one picture takes ~0.2 s; a Run this long means the GPU driver hangs -> restart the host
+
+
+class DetHost:
+    """Owns det_host.py: starts it, checks it every few seconds, restarts it when it died or hangs."""
+    def __init__(self, script=None, owner_pid=None, check_sec=5.0):
+        from det_host import CONTRACT as DET_CONTRACT, ENV_KEY, ENV_PIPE, Link
+        address = r'\\.\pipe\vf-ocr-det-%d-%s' % (os.getpid(), secrets.token_hex(8))
+        key = secrets.token_hex(32)
+        os.environ[ENV_PIPE], os.environ[ENV_KEY] = address, key  # inherited by the host and the warm children only
+        self.link = Link(address, key)
+        self.worker = OwnedWorker([sys.executable,'-u',str(script or ROOT/'det_host.py'),'--owner-pid',str(owner_pid or os.getpid())], DET_CONTRACT)
+        self.check_sec, self.checked, self.misses = check_sec, 0.0, 0
+        self.starts = 0
+        self.status = {}
+
+    def alive(self):
+        worker = self.worker
+        return bool(worker.proc is not None and worker.proc.poll() is None and worker.ready)
+
+    def maintain(self):
+        if not self.alive():
+            self.status = {}
+            self.worker.warm(60)
+            self.starts += 1;self.misses = 0;self.checked = time.monotonic()
+            return
+        if time.monotonic()-self.checked < self.check_sec:return
+        self.checked = time.monotonic()
+        try:
+            self.status = self.link.ping()
+            self.misses = 0
+            if self.status.get('busySec',0) > DET_STUCK_SEC:self.end()
+        except Exception:
+            self.misses += 1
+            if self.misses >= 3:self.end()
+
+    def end(self, stop=False):
+        # a process with GPU memory can take longer than the 3 s OwnedWorker waits; it is already told to exit
+        try:self.worker.stop() if stop else self.worker.close()
+        except RuntimeError:pass
+
+    def close(self):self.end(stop=True)
+
+
+def det_source():
+    # apart from source_contract(): a running service.py compares that one with its own, older list of files
+    try:return hashlib.sha256((ROOT/'det_host.py').read_bytes()).hexdigest()
+    except OSError:return None
+
+
+def det_host_wanted():
+    return os.name == 'nt' and (ROOT/'det_host.py').exists() and not DET_HOST_OFF.exists()
 
 
 def gpu_wanted():
@@ -251,7 +308,13 @@ def serve(token_file, parent_pid, port=18208, worker_script=None):
     if len(token)<16:raise RuntimeError('Token unavailable')
     script = worker_script or ROOT/'service.py'
     gpu=gpu_wanted()
-    flags=lambda i:(['--gpu'] if i<GPU_CHILDREN else ['--gpu-rec'] if i<GPU_CHILDREN+GPU_REC_CHILDREN else []) if gpu else []
+    det_wanted=gpu and det_host_wanted() and worker_script is None
+    det_host,det_code=DetHost() if det_wanted else None,det_source()
+    if det_host:
+        from det_host import normal_priority
+        normal_priority()
+    full=0 if det_host else GPU_CHILDREN  # with the host every child is '--gpu-rec' and asks it for detection
+    flags=lambda i:(['--gpu'] if i<full else ['--gpu-rec'] if i<GPU_CHILDREN+GPU_REC_CHILDREN else []) if gpu else []
     commands=[[sys.executable,'-u',str(script),'--warm-child']+flags(i)+['--owner-pid',str(os.getpid())] for i in range(OCR_SLOTS)]
     pool = WorkerPool(lambda:OwnedWorker(commands.pop(0)))
     source=source_contract()
@@ -281,10 +344,14 @@ def serve(token_file, parent_pid, port=18208, worker_script=None):
             if self.path!='/health':self.reply(404,{});return
             ready=not retiring.is_set() and all(w.proc is not None and w.proc.poll() is None and w.ready for w in pool.workers)
             with lock:value=dict(counters)
-            on_gpu=lambda mode:sum(1 for w in pool.workers if (w.ready or {}).get('gpu')==mode and getattr(w,'backend',None)!='cpu')
+            def mode_of(w):
+                backend=getattr(w,'backend',None)
+                return {'gpu':'full','gpu-rec':'rec','cpu':None}[backend] if backend else (w.ready or {}).get('gpu')
+            on_gpu=lambda mode:sum(1 for w in pool.workers if w.ready and mode_of(w)==mode)
             self.reply(200,dict(ready=bool(ready),contract=CONTRACT,sourceContract=source,capacity=len(pool.workers),
-                                gpuChildren=GPU_CHILDREN if gpu else 0,gpuActive=on_gpu('full'),
-                                gpuRecChildren=GPU_REC_CHILDREN if gpu else 0,gpuRecActive=on_gpu('rec'),**value))
+                                gpuChildren=(len(pool.workers) if det_host else GPU_CHILDREN) if gpu else 0,gpuActive=on_gpu('full'),
+                                gpuRecChildren=(0 if det_host else GPU_REC_CHILDREN) if gpu else 0,gpuRecActive=on_gpu('rec'),
+                                detHost=dict(det_host.status,alive=det_host.alive(),starts=det_host.starts) if det_host else None,**value))
         def do_POST(self):
             if not self.auth():return
             if self.path!='/ocr':self.reply(404,{});return
@@ -316,7 +383,7 @@ def serve(token_file, parent_pid, port=18208, worker_script=None):
     server=ThreadingHTTPServer(('127.0.0.1',port),Handler);server.daemon_threads=True
     def maintain():
         while not pool.closed:
-            try:changed=source_contract()!=source or (ROOT/'warm-disabled').exists() or gpu_wanted()!=gpu
+            try:changed=source_contract()!=source or (ROOT/'warm-disabled').exists() or gpu_wanted()!=gpu or (gpu and worker_script is None and (det_host_wanted()!=det_wanted or det_source()!=det_code))
             except OSError:changed=True
             if changed:
                 retiring.set()
@@ -324,6 +391,9 @@ def serve(token_file, parent_pid, port=18208, worker_script=None):
                 if idle:
                     server.shutdown();return
                 time.sleep(.25);continue
+            if det_host:
+                try:det_host.maintain()
+                except Exception:pass
             for _ in range(len(pool.workers)):
                 try:
                     with pool.lease() as worker:worker.warm()
@@ -332,7 +402,9 @@ def serve(token_file, parent_pid, port=18208, worker_script=None):
     threading.Thread(target=maintain,daemon=True).start()
     watch_parent(parent_pid,lambda:threading.Thread(target=server.shutdown,daemon=True).start())
     try:server.serve_forever(poll_interval=.25)
-    finally:pool.close();server.server_close()
+    finally:
+        pool.close();server.server_close()
+        if det_host:det_host.close()
 
 
 if __name__=='__main__':

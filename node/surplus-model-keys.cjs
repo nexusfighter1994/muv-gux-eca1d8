@@ -8,7 +8,7 @@
 const fs = require('node:fs');
 const { AsyncLocalStorage } = require('node:async_hooks');
 
-const VERSION = 'surplus-model-keys-v23b';
+const VERSION = 'surplus-model-keys-v25f';
 const FILE = '/data/runtime/surplus-deepseek-key';
 const MODELS = new Set(['deepseek-v4.1-flash']);
 const KEY = /^inf_[A-Za-z0-9]{16,128}$/;
@@ -159,6 +159,24 @@ const FREEMODEL = Object.freeze({ url: 'https://freemodel.in/v1/chat/completions
 // chains only (owner: text calls), right after the free 1017 legs and before the billed ds1017 leg (free first).
 const LLMTR = Object.freeze({ url: 'https://llmtr.com/v1/chat/completions', model: 'meta/muse-ember-1.1-free', dropEmptySystem: true,
   effort: Object.freeze({ none: 'minimal', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' }) });
+// v25 (2026-12-13, owner: "wir bekommen da ueberall nicht viele calls am tag aber die die wir bekommen nutzen wir auch!"):
+// small free plans. None can bill: zero balance, only free model IDs are sent, a spent allowance is a 4xx.
+// - Munito (EU, zero retention): the real 1017 on spare capacity, 2M tokens per day and model, reset 00:00 UTC, 200 requests
+//   per minute. 20 captured image checks: score error 0.40 (our plain Flash 0.47, Luna 0.58), median 42 s.
+// - Apinex: free/deepseek-v4.1-flash, 10M allowance tokens per day counted 5x, 15 requests per minute. Image scores are poor
+//   (error 1.04, 19 % other decisions) -> text chains only (knob vision false).
+// - Beatapi: deepseek-v4.1-flash-free, ONE successful request per minute while the account never topped up.
+// - Experiential Labs (v25b): deepseek-v4.1-flash-1017:free, 1M tokens per day, 10 requests per minute, reset 00:00 UTC. The
+//   ":free" ID is never charged (docs kb/free-models). Their free plan stores prompts and licenses them de-identified.
+// - Zro (v25c): deepseek-v4.1-flash, ~60k tokens per day (about 5 calls), 2 in parallel; then 402 budget_exceeded.
+// Checked and left out on 13.12.: Kado (excludes pipelines, wants a real end user per call), NovAI (only GLM free, 10 calls a
+// day), api.airforce (every usable "free" model answers 402 "requires an active subscription").
+const FREE_EFFORT = Object.freeze({ none: 'low', minimal: 'low', low: 'low', medium: 'medium', high: 'high', xhigh: 'high', max: 'high' });
+const MUNITO = Object.freeze({ url: 'https://api.eu.munito.ai/inference/v1/chat/completions', model: 'deepseek-ai/deepseek-v4.1-flash-1017', effort: FREE_EFFORT });
+const APINEX = Object.freeze({ url: 'https://api.apinex.bond/v1/chat/completions', model: 'free/deepseek-v4.1-flash', effort: FREE_EFFORT });
+const BEATAPI = Object.freeze({ url: 'https://api.beatapi.io/v1/chat/completions', model: 'deepseek-v4.1-flash-free', effort: FREE_EFFORT });
+const EXPERIENTIAL = Object.freeze({ url: 'https://api.experientiallabs.ai/v1/chat/completions', model: 'deepseek-v4.1-flash-1017:free', effort: FREE_EFFORT });
+const ZRO = Object.freeze({ url: 'https://zro.moonmath.ai/v1/chat/completions', model: 'deepseek-v4.1-flash', effort: FREE_EFFORT });
 const EXTRA_KEYS = Object.freeze([
   Object.freeze({ id: 'cheapllm', file: '/data/runtime/cheapllm-key', knob: '/data/runtime/vf-cheapllm.json',
     model: 'deepseek-v4.1-flash-1017', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
@@ -215,6 +233,22 @@ const EXTRA_KEYS = Object.freeze([
     keyPattern: OPENFERENCE_KEY, endpoint: FREEPI, afterSurplus: true, defaults: Object.freeze({ retries: 0, maxConcurrent: 4 }) }),
   Object.freeze({ id: 'fourth', file: '/data/runtime/surplus-fourth-key', knob: '/data/runtime/vf-surplus-fourth.json' }),
   Object.freeze({ id: 'fifth', file: '/data/runtime/surplus-fifth-key', knob: '/data/runtime/vf-surplus-fifth.json' }),
+  // v25: position does not matter, FREE_FIRST puts them in front of every paid key
+  Object.freeze({ id: 'munito', file: '/data/runtime/munito-key', knob: '/data/runtime/vf-munito.json',
+    model: 'deepseek-v4.1-flash-1017', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
+    keyPattern: OPENFERENCE_KEY, endpoint: MUNITO, defaults: Object.freeze({ retries: 0, maxConcurrent: 2, rpm: 60 }) }),
+  Object.freeze({ id: 'apinex', file: '/data/runtime/apinex-key', knob: '/data/runtime/vf-apinex.json',
+    model: 'deepseek-v4.1-flash', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
+    keyPattern: OPENFERENCE_KEY, endpoint: APINEX, defaults: Object.freeze({ retries: 0, maxConcurrent: 4, rpm: 14, vision: false }) }),
+  Object.freeze({ id: 'beatapi', file: '/data/runtime/beatapi-key', knob: '/data/runtime/vf-beatapi.json',
+    model: 'deepseek-v4.1-flash', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
+    keyPattern: OPENFERENCE_KEY, endpoint: BEATAPI, defaults: Object.freeze({ retries: 0, maxConcurrent: 1, rpm: 1 }) }),
+  Object.freeze({ id: 'experiential', file: '/data/runtime/experiential-key', knob: '/data/runtime/vf-experiential.json',
+    model: 'deepseek-v4.1-flash-1017', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
+    keyPattern: OPENFERENCE_KEY, endpoint: EXPERIENTIAL, defaults: Object.freeze({ retries: 0, maxConcurrent: 4, rpm: 9 }) }),
+  Object.freeze({ id: 'zro', file: '/data/runtime/zro-key', knob: '/data/runtime/vf-zro.json',
+    model: 'deepseek-v4.1-flash', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
+    keyPattern: OPENFERENCE_KEY, endpoint: ZRO, defaults: Object.freeze({ retries: 0, maxConcurrent: 2, rpm: 10 }) }),
 ]);
 const EXTRA_DEFAULTS = Object.freeze({ enabled: true, retries: 3, minWaitSec: 10, maxWaitSec: 20 });
 // v11 (2026-12-02, owner: "Und statt openrouter will ich surplus nutzen inkl retries aber dieser key ..."; the key itself is
@@ -242,6 +276,60 @@ const SWAP_MODEL = /^[a-z0-9][a-z0-9._:-]{1,80}$/i;
 const hasVideoInput = messages => Array.isArray(messages) && messages.some(m => Array.isArray(m?.content)
   && m.content.some(c => c && (c.type === 'video_url' || c.type === 'input_video' || c.type === 'video'
     || (c.type === 'file' && /^video\//i.test(String(c.file?.mime_type || c.mimeType || c.mime_type || ''))))));
+// v24 (2026-12-12, owner: "Überleg dir ein intelligentes routing damit wir immer die beste rechenleisting für den
+// schmalsten taler bekommen und implementiere es!"): live price routing. A host service (claude-watch/llm-router.py) asks
+// the Surplus marketplace every few seconds for the best current discount of each quality-approved model (a /min100
+// request answers 404 with the best offer, free of charge) and writes a short plan per step to vf-llm-router.json: which
+// model to ask next, at which minimum discount, on which of our keys. The first PAID Surplus leg of a chain carries
+// `surplusSmart`; its attempt runs the plan first (1-3 asks, no waits). When the plan is empty, stale (> 60 s), switched
+// off or every ask fails, the leg and the whole chain after it run exactly as before (keys, order, retries unchanged).
+// While a seller meets the 1017 key's minimum the plan is empty, so 1017 stays first as the owner decided (04.12.).
+// Why: 12.12. 05:52-13:40Z the 1017 key was asked 29,486 times for 0 answers and the 98 % key 108,971 times for 1,529;
+// every served call waited for about five sure misses (~3 s each) before it reached a key with a seller.
+const ROUTER = Object.freeze({ id: 'router', knob: '/data/runtime/vf-llm-router.json', stats: '/data/runtime/vf-llm-router-stats.json',
+  defaults: Object.freeze({ retries: 0, minWaitSec: 0, maxWaitSec: 0 }) });
+const SMART_FIRST = Object.freeze(['ds1017', 'third', 'fourth', 'fifth']); // the paid Surplus keys, chain order
+// v24c (2026-12-12, owner: "wieso machen wir nicht mehr calls zu freepi? Und numes?"): the free plain-Flash providers run in front
+// of every paid leg, in this order. Since v24 the live price plan sat before them, so they got no call at all any more.
+// Knob `freeFirst: false` (vf-freepi.json, vf-numesflash.json, vf-tokenharbor.json) puts one back to its old place.
+// v25: Munito first (the real 1017); the one-per-minute Beatapi leg before the bigger free plans, or it would never get a turn.
+// v25e (2026-12-13, owner: "nutzen wir numes ueberhaupt bis zum anschlag? ... lieber MEHR und ans limit kommen als mit tageslimit in
+// den naechsten tag"): Numes first. It has no allowance of its own (only a shared pool that is full at times) and serves text
+// only, so it takes the text calls it can get and the plans with a daily amount are left for the image calls.
+const FREE_FIRST = Object.freeze(['numesflash', 'experiential', 'munito', 'zro', 'beatapi', 'apinex', 'freepi', 'tokenharbor']);
+const ROUTER_MAX_AGE_MS = 60000;
+const ROUTER_URL = min => `https://api.surplusintelligence.ai/${min > 0 ? `min${min}/` : ''}v1/chat/completions`;
+function createRouterReader({ file = ROUTER.knob, now = Date.now, read = path => fs.readFileSync(path, 'utf8') } = {}) {
+  let checked = -Infinity, plan = null;
+  return () => {
+    const at = now();
+    if (at - checked >= 1000 || at < checked) {
+      checked = at;
+      try { plan = JSON.parse(read(file)); } catch { plan = null; }
+    }
+    if (!plan || plan.enabled !== true || !Number.isFinite(plan.at) || Math.abs(at - plan.at) > ROUTER_MAX_AGE_MS) return null;
+    return plan;
+  };
+}
+// The asks for one step: kinds[<step>], else the general plan of the chain's own model (v24b: '*flash' for every other
+// DeepSeek-first step: same model, only straight to the key that has a seller). Anything malformed = no plan.
+function smartAsks(plan, kind, base) {
+  const list = plan?.kinds?.[kind] ?? (base === 'luna' ? plan?.kinds?.['*text'] : base === 'flash' ? plan?.kinds?.['*flash'] : null);
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, 3).filter(a => a && typeof a.model === 'string' && SWAP_MODEL.test(a.model) && SMART_FIRST.includes(a.key)
+    && Number.isInteger(a.min) && a.min >= 0 && a.min <= 100);
+}
+const routerStats = { since: new Date().toISOString(), runs: 0, noPlan: 0, served: 0, handedOver: 0, byAsk: {} };
+let routerStatsAt = 0;
+function noteAsk(kind, model, result, ms, now = Date.now(), write = (p, t) => fs.writeFile(p, t, () => {})) {
+  const a = routerStats.byAsk[kind + '|' + model] ||= { ok: 0, market: 0, fail: 0, okMs: 0, errors: {} };
+  if (result === 'ok') { a.ok++; a.okMs += ms; } else if (result === 'market') a.market++;
+  else { a.fail++; if (a.errors[result] || Object.keys(a.errors).length < 12) a.errors[result] = (a.errors[result] || 0) + 1; }
+  if (now - routerStatsAt >= 15000) {
+    routerStatsAt = now;
+    try { write(ROUTER.stats, JSON.stringify({ at: now, ...routerStats })); } catch { /* best effort */ }
+  }
+}
 const THIRD = 'third';
 const THIRD_FILE = EXTRA_KEYS.find(k => k.id === THIRD).file;
 const THIRD_KNOB = EXTRA_KEYS.find(k => k.id === THIRD).knob;
@@ -259,8 +347,16 @@ function readExtraKnob(file, read = path => fs.readFileSync(path, 'utf8'), defau
   if (Number.isFinite(raw?.maxWaitSec) && raw.maxWaitSec >= 0 && raw.maxWaitSec <= 300) out.maxWaitSec = raw.maxWaitSec;
   if (out.maxWaitSec < out.minWaitSec) out.maxWaitSec = out.minWaitSec;
   if (Number.isInteger(raw?.maxConcurrent) && raw.maxConcurrent >= 1 && raw.maxConcurrent <= 100) out.maxConcurrent = raw.maxConcurrent;
+  if (Number.isInteger(raw?.rpm) && raw.rpm >= 1 && raw.rpm <= 1000) out.rpm = raw.rpm; // v25: requests per minute of this leg
   if (Number.isFinite(raw?.marketSkipSec) && raw.marketSkipSec >= 0 && raw.marketSkipSec <= 600) out.marketSkipSec = raw.marketSkipSec;
   if (typeof raw?.marketRetry === 'boolean') out.marketRetry = raw.marketRetry;
+  // v23c (2026-12-11, owner: "Stell nach surplus bis zu dem 80er key auf 1017 ... nach der reihe"): knob `model` pins the
+  // model of this key's leg (e.g. deepseek-v4.1-flash-1017 on the 98/90/80 % keys); without it the leg keeps the chain model.
+  if (typeof raw?.model === 'string' && SWAP_MODEL.test(raw.model.trim())) out.model = raw.model.trim();
+  // v23d (2026-12-11, owner: "Setz freepi vor surplus nutzen wir das doch auch"): an afterSurplus leg with
+  // beforeSurplus:true runs right before the native Surplus route, after every other extra leg.
+  if (typeof raw?.beforeSurplus === 'boolean') out.beforeSurplus = raw.beforeSurplus;
+  if (typeof raw?.freeFirst === 'boolean') out.freeFirst = raw.freeFirst; // v24c
   return out;
 }
 function readThirdKnob(file = THIRD_KNOB, read) { return readExtraKnob(file, read); }
@@ -296,11 +392,11 @@ function createKeyReader({ file = FILE, now = Date.now, read = path => fs.readFi
 }
 
 const newStats = () => ({ legsAdded: 0, runs: 0, tries: 0, ok: 0, exhausted: 0, missingKey: 0, lastError: null, lastOkAt: null, lastExhaustedAt: null });
-const extra = new Map([...EXTRA_KEYS, SWAP].map(k => [k.id, { ...k, key: createKeyReader({ file: k.file, pattern: k.keyPattern || KEY }), stats: newStats(), lastSummaryAt: 0, lastWarnAt: 0 }]));
+const extra = new Map([...EXTRA_KEYS, SWAP, ROUTER].map(k => [k.id, { ...k, key: k.file ? createKeyReader({ file: k.file, pattern: k.keyPattern || KEY }) : () => null, stats: newStats(), lastSummaryAt: 0, lastWarnAt: 0 }]));
 const extraStats = Object.fromEntries([...extra].map(([id, e]) => [id, e.stats]));
 const thirdStats = extraStats.third;
 const isExtra = id => extra.has(id);
-const extraSettings = id => (id === SWAP.id ? readSwapKnob()
+const extraSettings = id => (id === SWAP.id ? readSwapKnob() : id === ROUTER.id ? { ...EXTRA_DEFAULTS, ...ROUTER.defaults }
   : readExtraKnob(extra.get(id)?.knob, undefined, { ...EXTRA_DEFAULTS, ...(extra.get(id)?.defaults || {}) }));
 // v13: the Openference request: its URL, key and model name; reasoning effort mapped to low/high/max
 function toEndpoint(args, endpoint, key) {
@@ -312,6 +408,7 @@ function toEndpoint(args, endpoint, key) {
   if (typeof payload.reasoning_effort === 'string') payload.reasoning_effort = endpoint.effort[payload.reasoning_effort] || 'high';
   return { ...args, url: endpoint.url, apiKey: key, payload };
 }
+const isPoolFull = e => /provider capacity is exhausted/i.test(String(e?.detail?.body || e?.detail?.responseBody || '') + ' ' + String(e?.message || ''));
 // v13: a 429/402 of the free Openference model (per-minute, concurrent, daily or credit limit): how long to skip the leg
 function quotaSkipMs(e, now = Date.now()) {
   let status = Number(e?.detail?.status ?? e?.status);
@@ -319,9 +416,20 @@ function quotaSkipMs(e, now = Date.now()) {
   const text = String(e?.detail?.body || e?.detail?.responseBody || '') + ' ' + String(e?.message || '');
   // v14: Runcrate's free pool - 529 overloaded (pool full, Retry-After 2-5 s) and free_allowance_used (weekly allowance spent)
   if (/free_allowance_used/i.test(text)) return 3600000;
+  // v25: Munito's daily token cap of this model is spent -> sleep until the reset at 00:00 UTC (plus a minute)
+  // v25b: the same for Freepi ("Per-user daily cap of $5.00 reached; resets at UTC midnight") - it was asked again every 10 s all
+  // day, ~500 sure misses per hour - and for Experiential's free allowance (an hourly window waits for the next full hour)
+  if (/free_limit_reached/i.test(text) && /this hour|per hour|hourly/i.test(text)) return Math.ceil((now + 1) / 3600000) * 3600000 - now + 60000;
+  if (/free_daily_limit_exceeded|free_limit_reached|"daily_cap"|resets at UTC midnight|org_token_rate_limit_day|resets at 00:00 UTC/i.test(text)) return Math.ceil((now + 1) / 86400000) * 86400000 - now + 60000;
   // v15b: Token Harbor's weekly free allowance is spent ("You've used this period's free allowance. Your next rolling 7-day
   // period starts on ...") - re-probe every 6 h instead of every 10 s
   if (/used this period's free allowance|next rolling 7-day period/i.test(text)) return 6 * 3600000;
+  // v25f (owner: "wuerde keine pause machen aber 3 retries nach 0.5sec"): Numes' shared pool is full this moment - no pause at
+  // all, the leg's own retries (vf-numesflash.json: 3 after 0.5 s) ask again
+  if (isPoolFull(e)) return 0;
+  // v25: Munito's spare capacity is full. It says so only after 6-100 s (9 of 19 text calls on 13.12.), so leave it alone for
+  // two minutes instead of letting every call wait for the next refusal.
+  if (/failed before the first token|Free usage runs at lower priority/i.test(text)) return 120000;
   // v20: CheapLLM's hourly free tier (25,000 in / 5,000 out tokens) is spent - Retry-After up to an hour
   if (/Free tier used up for this hour/i.test(text)) return 3600000;
   // v17: cli-proxy Gemini - all accounts busy/cooling down (503 auth_unavailable / no auth available) or quota exhausted
@@ -440,6 +548,13 @@ function wrapSurplusRequest(original, { readKey = createKeyReader(), readThird =
     return out;
   }
   function route(args, store, sk) {
+    if (sk === ROUTER.id) {
+      // v24: one ask of the live price plan - a given model at a given minimum discount on one of our paid keys
+      const key = keyOf(store.ask?.key);
+      if (!key) return Promise.reject(Object.assign(new Error('Surplus router key is not available'), { code: 'surplus_router_key_missing', provider: 'surplus' }));
+      stats.router = (stats.router || 0) + 1;
+      return Reflect.apply(original, this, [{ ...args, url: ROUTER_URL(store.ask.min), apiKey: key }]);
+    }
     if (isExtra(sk)) {
       // v7: a vision-only leg on a chain whose pipeline was not known at build time: no image -> no request
       if (store.visionOnly === true && !hasImageInput(args.payload)) {
@@ -505,7 +620,8 @@ async function shrinkImageMessages(messages, { maxSide = 1280, quality = 82, min
 // the request wrapper above reads, so its attempts keep the configured key. Extra-key legs run their own
 // try/retry loop (see above) inside such a scope.
 function wrapAttempt(original, { scope = keyScope, settings = extraSettings, wait = sleep, random = Math.random, now = Date.now,
-  hasExtraKey = id => extra.get(id)?.key() != null, hasSwapKey = () => hasExtraKey(SWAP.id), shrinkImages = shrinkImageMessages } = {}) {
+  hasExtraKey = id => extra.get(id)?.key() != null, hasSwapKey = () => hasExtraKey(SWAP.id), shrinkImages = shrinkImageMessages,
+  readPlan = createRouterReader(), note = noteAsk } = {}) {
   if (typeof original !== 'function') throw new TypeError('original must be a function');
   if (original.__vfSurplusAttempt === VERSION) return original;
   if (original.__vfSurplusAttempt && typeof original.original === 'function') original = original.original;
@@ -577,8 +693,35 @@ function wrapAttempt(original, { scope = keyScope, settings = extraSettings, wai
     if (swap) return runSwap(this, arguments, swap);
     const sk = args?.spec?.surplusKey;
     if (sk === CONFIGURED) return scope.run({ surplusKey: CONFIGURED }, () => Reflect.apply(original, this, arguments));
+    if (args?.spec?.surplusSmart && isExtra(sk)) return runSmart(sk, this, arguments);
     if (isExtra(sk)) return runExtra(sk, this, arguments);
     return Reflect.apply(original, this, arguments);
+  }
+  // v24: the live price plan in front of the first paid leg; every miss or failure falls through to that leg unchanged
+  async function runSmart(id, self, argv) {
+    const first = argv[0], { surplusSmart: base, surplusVisionOnly: visionOnly, ...spec } = first.spec;
+    const signal = first?.opts?.signal, kind = String(first?.kind || '');
+    const plain = [{ ...first, spec: visionOnly === undefined ? spec : { ...spec, surplusVisionOnly: visionOnly } }, ...Array.prototype.slice.call(argv, 1)];
+    let asks = [];
+    try { asks = smartAsks(readPlan(), kind, base).filter(a => hasExtraKey(a.key) && settings(a.key)?.enabled !== false); } catch { asks = []; }
+    if (!asks.length) { routerStats.noPlan++; return runExtra(id, self, plain); }
+    routerStats.runs++;
+    for (const ask of asks) {
+      const t0 = now();
+      const call = [{ ...plain[0], spec: { ...spec, model: ask.model, modelOverridden: true, surplusKey: ROUTER.id } }, ...plain.slice(1)];
+      try {
+        const result = await scope.run({ surplusKey: ROUTER.id, ask }, () => Reflect.apply(original, self, call));
+        routerStats.served++;
+        note(kind, ask.model, 'ok', now() - t0);
+        return result;
+      } catch (e) {
+        if (e?.code === 'aborted' || e?.name === 'AbortError' || e?.pauseRun === true || signal?.aborted) throw e;
+        note(kind, ask.model, isMarketMiss(e) ? 'market' : String(e?.code || e?.detail?.status || e?.name || 'error').slice(0, 40), now() - t0);
+        if (isTooLarge(e)) break; // the same on every model: let the normal chain handle it
+      }
+    }
+    routerStats.handedOver++;
+    return runExtra(id, self, plain);
   }
   async function runExtra(id, self, argv) {
     const entry = extra.get(id), st = entry.stats;
@@ -597,6 +740,17 @@ function wrapAttempt(original, { scope = keyScope, settings = extraSettings, wai
       st.busySkips = (st.busySkips || 0) + 1;
       throw Object.assign(new Error(`Surplus ${id} leg: ${cfg.maxConcurrent} requests already in flight; continuing with the next leg`),
         { code: `surplus_${id}_key_exhausted`, provider: 'surplus', noRetry: true });
+    }
+    // v25: small free plans count requests per minute; over it, hand over without a request instead of collecting 429s
+    if (entry.endpoint && cfg.rpm) {
+      const t = now();
+      entry.starts = (entry.starts || []).filter(x => t - x < 61000 && x <= t);
+      if (entry.starts.length >= cfg.rpm) {
+        st.rpmSkips = (st.rpmSkips || 0) + 1;
+        throw Object.assign(new Error(`Surplus ${id} leg: ${cfg.rpm} requests in the last minute; continuing with the next leg`),
+          { code: `surplus_${id}_key_exhausted`, provider: 'surplus', noRetry: true });
+      }
+      entry.starts.push(t);
     }
     st.runs++;
     let last = null;
@@ -631,6 +785,9 @@ function wrapAttempt(original, { scope = keyScope, settings = extraSettings, wai
         // v13: free Openference model over its per-minute / concurrent / daily / credit limit: no retries, skip for a while
         const skip = entry.endpoint ? quotaSkipMs(e, now()) : 0;
         if (skip > 0) { marketDry.set(mk, now() + skip); st.quotaSkips = (st.quotaSkips || 0) + 1; st.lastQuota = String(e?.detail?.status || e?.code || '').slice(0, 20); break; }
+        // v25f: a provider leg repeats only a "pool is full" refusal (answered within 0.3 s); a timeout or server error repeated
+        // three times would hold the call for minutes
+        if (entry.endpoint && i < cfg.retries && !isPoolFull(e) && !isTooLarge(e) && e?.code !== `surplus_${id}_not_vision`) break;
         // v12b: HTTP 413 (request too large) is the same on every retry, key and model: no retries, tell the caller
         if (isTooLarge(e)) {
           st.tooLarge = (st.tooLarge || 0) + 1;
@@ -688,7 +845,7 @@ function withExtraKeyLegs(chain, { has = id => extra.get(id)?.key() !== null, se
     const first = chain.find(leg => leg?.provider === 'surplus');
     if (!first) return chain;
     const { surplusKey: _drop, priceGateBypass: _bypass, ...base } = first;
-    const legs = [], tail = [];
+    const legs = [], late = [], tail = [], free = [];
     for (const { id, model, onlyIf, visionOnly, afterSurplus } of EXTRA_KEYS) {
       if (onlyIf && !onlyIf(first)) continue;
       const forVision = Boolean(visionOnly && visionOnly(first));
@@ -700,14 +857,24 @@ function withExtraKeyLegs(chain, { has = id => extra.get(id)?.key() !== null, se
       if (!forVision && knob.text === false) continue;
       if (!knob.enabled || !has(id)) continue;
       extra.get(id).stats.legsAdded++;
-      const leg = model ? { ...base, model, modelOverridden: true, surplusKey: id } : { ...base, surplusKey: id };
+      const pinned = typeof knob.model === 'string' && knob.model ? knob.model : model; // v23c knob model wins
+      const leg = pinned ? { ...base, model: pinned, modelOverridden: true, surplusKey: id } : { ...base, surplusKey: id };
       if (forVision && pipeline !== 'vision') leg.surplusVisionOnly = true; // pipeline unknown: checked per request
-      (afterSurplus ? tail : legs).push(leg);
+      if (FREE_FIRST.includes(id) && knob.freeFirst !== false) free.push(leg);
+      else (afterSurplus ? (knob.beforeSurplus === true ? late : tail) : legs).push(leg);
     }
-    if (!legs.length && !tail.length) return chain;
+    // v24c: the free plain-Flash legs go right in front of the first paid key
+    free.sort((a, b) => FREE_FIRST.indexOf(a.surplusKey) - FREE_FIRST.indexOf(b.surplusKey));
+    const paidAt = legs.findIndex(l => SMART_FIRST.includes(l.surplusKey));
+    legs.splice(paidAt < 0 ? legs.length : paidAt, 0, ...free);
+    if (!legs.length && !late.length && !tail.length) return chain;
+    // v24: the first paid Surplus leg asks the live price plan first
+    const smartBase = isLunaLeg(first) ? 'luna' : isDeepSeekFirst(first) ? 'flash' : null;
+    const smartLeg = smartBase && legs.find(l => SMART_FIRST.includes(l.surplusKey));
+    if (smartLeg) smartLeg.surplusSmart = smartBase;
     // v21b: afterSurplus legs go right behind the chain's last Surplus leg (the native route), before the other providers
     const lastSurplus = chain.findLastIndex(leg => leg?.provider === 'surplus');
-    return [...legs, ...chain.slice(0, lastSurplus + 1), ...tail, ...chain.slice(lastSurplus + 1)];
+    return [...legs, ...late, ...chain.slice(0, lastSurplus + 1), ...tail, ...chain.slice(lastSurplus + 1)];
   } catch { return chain; }
 }
 
@@ -729,4 +896,5 @@ module.exports = { wrapSurplusRequest, wrapAttempt, withConfiguredKeyRound, with
   readExtraKnob, readThirdKnob, extraStats, thirdStats, keyScope, VERSION, FILE, MODELS, EXTRA_KEYS, EXTRA_DEFAULTS, withTokenFloor, requestTrace, TOKEN_FLOOR, marketDry, isMarketMiss, MARKET_SKIP_MS,
   THIRD, THIRD_FILE, THIRD_KNOB, THIRD_DEFAULTS, SWAP, SWAP_KINDS, SWAP_MODELS, SWAP_KEYS, SWAP_DEFAULTS, readSwapKnob, swapStats, hasVideoInput,
   isTooLarge, shrinkImageMessages, OPENFERENCE, OPENFERENCE_KEY, RUNCRATE, TOKENHARBOR, CP_HYDROGEN, CP_GEMINI38, NUMES_FLASH, NUMES_ERGO, VULTR, VULTR_PAID, CHEAPLLM, toEndpoint, quotaSkipMs,
-  FREEPI, FREEPI_HOST, withFreepiAdHeader, installFreepiAdHeader, freepiHeaderStats, FREEMODEL, LLMTR };
+  FREEPI, FREEPI_HOST, withFreepiAdHeader, installFreepiAdHeader, freepiHeaderStats, FREEMODEL, LLMTR, MUNITO, APINEX, BEATAPI, EXPERIENTIAL, ZRO,
+  ROUTER, ROUTER_URL, SMART_FIRST, FREE_FIRST, createRouterReader, smartAsks, routerStats, noteAsk };

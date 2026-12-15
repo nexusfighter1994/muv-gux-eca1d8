@@ -15,6 +15,9 @@ MAX_BUDGET_S=360
 GRAPHICS_WAIT_S=45  # 2026-11-28 K-sprint: 15->45s (motionSlots=2, candidateCap=16, home-scenes keeps candidate=true; 15s wait caused 68 timed-out home_graphics_full fallbacks/h) | was: 15
 # Home /health took up to 3.5 s under load; 5 s plus tunnel latency failed 22 scenes in 30 min (22:10Z).
 HEALTH_TIMEOUT_S=15
+# GET can fall back from the control tunnel to the main one. Leave both a
+# useful window, or stop polling and take the counted native path.
+MIN_PROBE_WINDOW_S=4
 RENDER_RESERVE_S=120
 BUSY_ANSWER_S=20  # a Home lease/slot miss answers 503 within seconds; a slower 503 means the render ran and failed
 SCENE_SLOTS=10  # 2026-11-29 owner ("Wenn das was bringt von 6-10 dann ja"): 8->10; in candidate waves 121-269 scenes per 10 min found all 8 flock slots taken and ran on the server (51.6 s each) while Home graphics were 7-11/14 busy | was: 8 (K-sprint 28.11.: 6->8)
@@ -32,8 +35,13 @@ def cpu_full(health):
     busy=health.get('cpuBusy')
     return type(capacity) is int and capacity>0 and type(busy) is int and busy>=capacity
 
+# 2026-12-15 night watch: scenes decode on the CPU lane. With a full GPU (97 %) the NVDEC lane took p50 76 s / p90 162 s, the CPU
+# lane 20 / 48 s, and every scene holds one of the 12 Home CPU leases meanwhile (135 home_cpu_full in 15 min). With
+# lean-scenes-v1 the CPU lane costs only ~1.6 CPU-s more per file; same cuts. True = the old choice by free GPU slots.
+SCENE_NVDEC=False
 GPU_RESERVE=4
 def map_lane_ok(health):
+    if not SCENE_NVDEC:return False
     # The map lane (NVDEC + CPU scenes) holds one of the Home GPU slots that NVENC encodes need.
     # 6-9 map scenes held 6-9 of 10 GPU slots while NVENC ran 0-1 sessions and Home finished
     # 1 encode in 16 s (2026-11-06 05:22Z). Scenes use it only while GPU_RESERVE slots stay free for
@@ -42,6 +50,7 @@ def map_lane_ok(health):
     return bool(health.get('nvencReady')) and type(capacity) is int and type(busy) is int and busy<capacity-GPU_RESERVE
 
 def full_reason(health):
+    if health.get('ready') is False:return 'home_unavailable_or_full'
     return 'home_cpu_full' if cpu_full(health) else 'home_graphics_full'
 
 SLOT_DIR='/data/runtime/home-scene-slots'
@@ -66,7 +75,7 @@ def slot_free(health,lane_health,lock=True):
     # Scene concurrency is the flock alone. The lane's activeJobs also counts Motion renders (lane
     # 'motion' whenever Home's GPU slots are full), so comparing it with SCENE_SLOTS reported
     # 'home_graphics_full' for 122 of 284 scenes while Home graphics were 4-6/14 busy (21:50-22:20).
-    return not graphics_full(health) and not cpu_full(health) and (not lock or take_slot())
+    return health.get('ready') is not False and not graphics_full(health) and not cpu_full(health) and (not lock or take_slot())
 
 # Each scene CLI holds one of Home's ~35 dispatch scopes. 29 CLIs ran while 10 could render and
 # ~19 waited up to 60 s for a graphics slot, so 437 trims + 774 normalizes got no scope and Home's
@@ -86,16 +95,21 @@ def take_waiter(directory=None):
 
 def wait_for_slot(hook,home,token,lane,health,lane_health,deadline,sleep=time.sleep,clock=time.monotonic,lock=True,take=None):
     started=clock();waited=TIMING.get('graphicsWaitS',0);waiter=None
+    until=min(deadline-RENDER_RESERVE_S,started+GRAPHICS_WAIT_S-waited)
     try:
-        while (not slot_free(health,lane_health,lock) and deadline-clock()>RENDER_RESERVE_S
-               and waited+clock()-started<GRAPHICS_WAIT_S):
+        while health.get('ready') is not False and not slot_free(health,lane_health,lock):
+            delay=random.uniform(1.5,3.5)
+            if until-clock()<delay+MIN_PROBE_WINDOW_S:break
             if waiter is None:
                 waiter=(take or take_waiter)()
                 if waiter is None:
                     TIMING['waitersFull']=TIMING.get('waitersFull',0)+1;break
-            sleep(random.uniform(1.5,3.5))
-            health=hook.http_request(home,token,'GET','/health',timeout=HEALTH_TIMEOUT_S)
-            lane_health=hook.http_request(home,token,'GET','/'+lane+'/health',timeout=HEALTH_TIMEOUT_S)
+            sleep(delay)
+            remaining=until-clock()
+            if remaining<MIN_PROBE_WINDOW_S:break
+            # Only shared health determines admission. Fetch the actual lane's
+            # contract once we have a slot, not on every unsuccessful poll.
+            health=hook.http_request(home,token,'GET','/health',timeout=min(HEALTH_TIMEOUT_S,remaining/2))
     finally:
         if waiter is not None:waiter.close()
     TIMING['graphicsWaitS']=round(waited+clock()-started,1)
@@ -130,12 +144,9 @@ def attempt(r):
     limits=health.get('transferLimits') or {}
     cap=min(80,int(limits.get('sceneMaxFileMb',80)),int(limits.get('ffmpegMaxFileMb',80)),int(limits.get('ffmpegMaxTotalMb',80)))*1024**2
     if cap<1:return {'offloaded':False,'reason':'transfer_disabled'}
-    gpu=map_lane_ok(health)
-    lane='map' if gpu else 'motion'
-    capability=hook.http_request(home,token,'GET','/'+lane+'/health',timeout=HEALTH_TIMEOUT_S)
-    health,capability=wait_for_slot(hook,home,token,lane,health,capability,deadline,lock=False)
+    health,capability=wait_for_slot(hook,home,token,None,health,None,deadline,lock=False)
     if not slot_free(health,capability,lock=False):return {'offloaded':False,'reason':full_reason(health)}
-    identifier=uuid.uuid4().hex;submitted=False
+    identifier=uuid.uuid4().hex;submitted=False;retrying=False
     root=resolve_project(r['jobId'])
     if root is None:return {'offloaded':False,'reason':'project_scope'}
     out=root/'home-scene-previews'/r['jobId']/identifier
@@ -151,13 +162,29 @@ def attempt(r):
                     if size>cap:raise ValueError('Source cap')
                     stream.write(block);digest.update(block)
             source=dict(sha256=digest.hexdigest(),size=size)
-            PHASE='health';fresh,capability=wait_for_slot(hook,home,token,lane,hook.http_request(home,token,'GET','/health',timeout=HEALTH_TIMEOUT_S),
-                hook.http_request(home,token,'GET','/'+lane+'/health',timeout=HEALTH_TIMEOUT_S),deadline)
+            PHASE='health';fresh,capability=wait_for_slot(hook,home,token,None,hook.http_request(home,token,'GET','/health',timeout=HEALTH_TIMEOUT_S),
+                None,deadline)
             if not slot_free(fresh,capability):return {'offloaded':False,'reason':full_reason(fresh)}
-            PHASE='upload';hook.upload_with_lane(home,token,{'source.mp4':source},{'source.mp4':video})
+            PHASE='upload';upload_start=time.monotonic()
+            hook.upload_with_lane(home,token,{'source.mp4':source},{'source.mp4':video})
+        # A long upload can outlive the free CPU slot. Reuse the same wait budget.
+        if time.monotonic()-upload_start>=1 and deadline-time.monotonic()>RENDER_RESERVE_S:
+            PHASE='health'
+            fresh=hook.http_request(home,token,'GET','/health',timeout=HEALTH_TIMEOUT_S)
+            fresh,capability=wait_for_slot(hook,home,token,None,fresh,None,deadline)
         while True:
+            if not slot_free(fresh,capability):return {'offloaded':False,'reason':full_reason(fresh)}
+            gpu=map_lane_ok(fresh)
+            lane='map' if gpu else 'motion'
+            PHASE='health'
+            if deadline-time.monotonic()<15:return {'offloaded':False,'reason':'transfer_budget'}
+            capability=hook.http_request(home,token,'GET','/'+lane+'/health',timeout=HEALTH_TIMEOUT_S)
             remaining=int(deadline-time.monotonic())-5
             if remaining<10:return {'offloaded':False,'reason':'transfer_budget'}
+            if retrying:
+                identifier=uuid.uuid4().hex
+                TIMING['busyRetries']=TIMING.get('busyRetries',0)+1
+                if not gpu:TIMING['cpuLaneRetries']=TIMING.get('cpuLaneRetries',0)+1
             payload=dict(version=1,id=identifier,contract=capability['contract'],
                 operation='native-scenes-gpu-v1' if gpu else 'native-scenes-cpu-v1',source=source,timeoutMs=remaining*1000,
                 scene=dict(min_duration_sec=minimum,max_duration_sec=maximum,detection_threshold=27,fallback_interval_sec=10))
@@ -172,16 +199,20 @@ def attempt(r):
                 # the CPU lane. A 503 after a real render (slow answer) is a failure, not busy.
                 if (exc.code!=503 or deadline-time.monotonic()<=RENDER_RESERVE_S or TIMING.get('graphicsWaitS',0)>=GRAPHICS_WAIT_S
                     or time.monotonic()-TIMING['render']>BUSY_ANSWER_S):raise
-                TIMING['busyRetries']=TIMING.get('busyRetries',0)+1
                 try:TIMING['busyBody']=exc.read(200).decode(errors='replace')
                 except Exception:pass
-                time.sleep(random.uniform(1.5,3.5))
-                PHASE='health';fresh=hook.http_request(home,token,'GET','/health',timeout=HEALTH_TIMEOUT_S)
-                gpu=map_lane_ok(fresh)
-                lane='map' if gpu else 'motion';identifier=uuid.uuid4().hex
-                if lane=='motion':TIMING['cpuLaneRetries']=TIMING.get('cpuLaneRetries',0)+1
-                fresh,capability=wait_for_slot(hook,home,token,lane,fresh,
-                    hook.http_request(home,token,'GET','/'+lane+'/health',timeout=HEALTH_TIMEOUT_S),deadline)
+                delay=random.uniform(1.5,3.5)
+                waited=TIMING.get('graphicsWaitS',0)
+                available=min(GRAPHICS_WAIT_S-waited,deadline-time.monotonic()-RENDER_RESERVE_S)
+                if available<delay+MIN_PROBE_WINDOW_S:raise
+                backoff=time.monotonic()
+                time.sleep(delay)
+                available-=time.monotonic()-backoff
+                if available<MIN_PROBE_WINDOW_S:raise
+                submitted=False;retrying=True
+                PHASE='health';fresh=hook.http_request(home,token,'GET','/health',timeout=min(HEALTH_TIMEOUT_S,available/2))
+                TIMING['graphicsWaitS']=round(waited+time.monotonic()-backoff,1)
+                fresh,capability=wait_for_slot(hook,home,token,lane,fresh,None,deadline)
                 continue
             break
         TIMING['renderS']=round(time.monotonic()-TIMING['render'],1)
@@ -217,7 +248,7 @@ if __name__=='__main__':
             except Exception:pass
     try:
         audit={k:result[k] for k in ('offloaded','verified','backend','reason','errorType','httpStatus','httpBody') if k in result}
-        audit['at']=time.time()
+        audit['at']=time.time();audit['sceneAdmissionVersion']=3
         if 'start' in TIMING:
             audit.update(elapsedS=round(time.monotonic()-TIMING['start'],1),budgetS=TIMING['budgetS'],lane=TIMING.get('lane'),
                 graphicsWaitS=TIMING.get('graphicsWaitS',0),busyRetries=TIMING.get('busyRetries',0),busyBody=TIMING.get('busyBody'),cpuLaneRetries=TIMING.get('cpuLaneRetries',0),waitersFull=TIMING.get('waitersFull',0))

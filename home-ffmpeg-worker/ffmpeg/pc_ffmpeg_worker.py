@@ -290,6 +290,7 @@ class Worker:
         self.config = dict(DEFAULTS)
         self.jobs = {}
         self.busy = {'cpu': 0, 'gpu': 0}
+        self.black_busy = self.black_done = self.black_failed = 0
         self.completed = {'cpu': 0, 'gpu': 0}
         # Finish times of the last few seconds: most jobs take < 1 s, so an instantaneous
         # count reads 0 although the PC is busy all the time (UI and scheduler credit).
@@ -390,6 +391,8 @@ class Worker:
             return dict(service='vidforge-pc-ffmpeg', protocolVersion=2,
                         creditAssetsVersion=CREDIT_ASSETS_VERSION,
                         utilityTrimVersion=1,
+                        blackLeadVersion=1, blackLeadBusy=self.black_busy,
+                        blackLeadDone=self.black_done, blackLeadFailed=self.black_failed,
                         transferLimits=self.transfer_limits.get(),
                         ready=self.ready, gpuReady=self.gpu_ready or self.nvenc_ready, cpuBusy=self.busy['cpu'],
                         cpuActive=self.windowed_active('cpu'), gpuActive=self.windowed_active('gpu'),
@@ -1090,6 +1093,9 @@ def make_server(worker, port=18191):
                         return self.respond(413, {'error': 'body_limit'})
                     self.connection.settimeout(15)
                     data = json.loads(self.rfile.read(length))
+                if self.path == '/black-lead' and self.command == 'POST':
+                    from pc_black_lead import analyze
+                    return self.respond(200, analyze(worker, data))
                 if self.path == '/blobs/check' and self.command == 'POST':
                     digests = data.get('digests') if isinstance(data, dict) else None
                     if not isinstance(digests, list) or not 0 <= len(digests) <= 64:

@@ -40,7 +40,8 @@ EXTRA_TCP = tuple(int(p) for p in os.environ.get('VF_WD_EXTRA_TCP', '').split(',
 TCP_PORTS = (18191, 18194, 18291, 18391, 18491, 18591) + EXTRA_TCP
 SOCKS = ('health-ffmpeg', 'health-siglip', 'motion-validation', 'ocr')
 PROBE_S = 8
-FAIL_LIMIT = 3
+FAIL_LIMIT = 2  # 2026-12-15: 3 -> 2. Home line dropped every ~15 min that night; each drop cost ~3 min of Home. The 60-s peer
+#                silence check is what proves a session dead (keepalives every 5-10 s); the timeout count only confirms it.
 SILENT_S = 60
 LOW_MB = 8192
 LOW_RUNS = 10
@@ -178,10 +179,11 @@ def set_maxrecovering_2(reason, dry):
 
 
 def selftest():
-    assert should_kill(2, 999, 0) is False
-    assert should_kill(3, 59, 0) is False, 'peer spoke within the last minute: alive'
+    assert should_kill(1, 999, 0) is False
+    assert should_kill(2, 61, 0) is True, "two timed-out probes and a peer silent > 60 s"
+    assert should_kill(3, 59, 0) is False and should_kill(2, 59, 9) is False, 'peer spoke within the last minute: alive'
     assert should_kill(3, 61, 9) is True, 'stale session while other forwards work (19./21.11. pattern)'
-    assert should_kill(3, None, 0) is False and should_kill(5, None, 0) is True
+    assert should_kill(3, None, 0) is False and should_kill(4, None, 0) is True
     assert should_kill(9, None, 1) is False, 'unknown peer state and Home answers elsewhere: leave it'
     sample = ('ESTAB 0 164 198.51.100.10:22 203.0.113.20:65089 users:(("sshd-session",pid=2397138,fd=7),("sshd-session",pid=2395974,fd=7))\n'
               '\t bbr wscale:8,11 rto:240 lastsnd:120 lastrcv:9040 lastack:44\n'

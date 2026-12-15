@@ -21,7 +21,7 @@ class ContractTests(unittest.TestCase):
         gates=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='BoundedSemaphore']
         self.assertEqual([ast.unparse(n.args[0]) for n in gates],['OCR_SLOTS'])
         slots=next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and any(getattr(t,'id',None)=='OCR_SLOTS' for t in n.targets))
-        self.assertTrue(1<=slots<=8 and slots==4)
+        self.assertTrue(1<=slots<=8 and slots==6)
 
     def test_inline_payload_preserves_quality(self):
         self.assertIsNotNone(service, 'OCR sidecar is missing')

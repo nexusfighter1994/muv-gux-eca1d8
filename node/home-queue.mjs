@@ -106,6 +106,7 @@ export function createHomeQueue({getState,getCapacity,memoryGate,claim,isAborted
         if(api.stats===fastStats)api.stats=slowStats;delete api.__vfFastDrain;return true;}};
     }catch(e){console.warn('[pc-home-queue] fast drain unavailable',e?.message||e);}
   }
+  Object.defineProperty(api,'blackAdmission',{value:{scopes,capacity,getState,memoryGate,claim}});
   return api;
 }
 
@@ -273,7 +274,7 @@ export function installHomeAdmission({scheduler,getState,getContext,claim,getAdm
       poolStarted=true;
     }
     const stats=queue.stats();
-    const flowActive=stats.active-(stats.kinds['video-normalize']||0);
+    const flowActive=stats.active-(stats.kinds['video-normalize']||0)-(stats.kinds['black-lead']||0);
     const flowQueued=stats.queued-(stats.queuedKinds['video-normalize']||0);
     const workers=Math.max(Math.min(requestedCapacity(),flowQueued+flowActive),flowActive);
     if(workers!==target||Date.now()-lastPublished>=5000){

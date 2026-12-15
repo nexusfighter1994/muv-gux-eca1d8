@@ -71,7 +71,7 @@ test('MYn wrapper injects openaiImages + openlux (+ #3/#2 clones) in exact routi
     getCredential: name => creds[name] || null,
     order: emulateBS(savedOrder),
     readModel: (_lane, id) => models[id] || null,
-  }, { knobFile: '/nonexistent/knob.json' });
+  }, { getCfg: () => ({ ...mod.DEFAULTS, openaiImages: true }) });
 
   const routes = wrapped({ kieAvailable: true, replicateAvailable: false });
   assert.deepEqual(routes.map(r => r.id), [
@@ -111,7 +111,7 @@ test('MYn wrapper does not duplicate pre-cloned #2 legs (e.g. cliProxy#2)', () =
     getCredential: name => ({ apiKey: 'k-' + name }),
     order: emulateBS(savedOrder),
     readModel: () => null,
-  }, { knobFile: '/nonexistent/knob.json' });
+  }, { getCfg: () => ({ ...mod.DEFAULTS, openaiImages: true }) });
 
   const ids = wrapped({ kieAvailable: true }).map(r => r.id);
   assert.deepEqual(ids, ['cliProxy', 'cliProxy#2', 'openaiImages', 'openlux', 'kieai-nb2']);
@@ -155,7 +155,7 @@ test('MYn wrapper respects modEnabled(openaiImages)=false and modEnabled(thumbna
     getCredential: name => ({ apiKey: 'k-' + name }),
     order: emulateBS(savedOrder),
     readModel: () => null,
-  }, { knobFile: '/nonexistent/knob.json' });
+  }, { getCfg: () => ({ ...mod.DEFAULTS, openaiImages: true }) });
 
   assert.deepEqual(wrapped({ kieAvailable: true }).map(r => r.id), ['cliProxy', 'openaiImages', 'kieai-nb2']);
   oiOn = false;
@@ -350,4 +350,63 @@ test('attachGuard() wraps guard.wrapVariant idempotently so future restarts keep
   await wrapped({ emit: ev => emitted.push(ev) });
   assert.equal(emitted.length, 1);
   assert.equal(emitted[0].level, 'warn');
+});
+
+test('v2: OpenAI direct route stays out by default, Openlux defaults to 2.5 flare before Kie', () => {
+  const wrapped = mod.wrapPipelineThumbnailRoutes(() => [
+    { id: 'cliProxy', provider: 'cli-proxy', model: 'gpt-image-2.5-flare' },
+    { id: 'kieai-nb2', provider: 'kieai', model: 'nano-banana-2-1' },
+  ], {
+    enabled: () => true,
+    openluxEnabled: () => true,
+    getCredential: name => ({ apiKey: 'k-' + name }),
+    order: emulateBS(['cliProxy', 'openaiImages', 'openlux', 'kieai-nb2']),
+    readModel: () => null,
+  }, { knobFile: '/nonexistent/knob.json' });
+  assert.deepEqual(wrapped({}).map(r => `${r.id}/${r.model}`), ['cliProxy/gpt-image-2.5-flare', 'openlux/gpt-image-2.5-flare', 'kieai-nb2/nano-banana-2-1']);
+});
+
+function imageHarness(cfg = {}, respond = async () => ({ data: [] })) {
+  const sent = [];
+  const http = async (url, g) => { sent.push(g.form ? g.form.get('size') : 'json'); return respond(sent.length); };
+  const render = async a => {
+    const form = new FormData(); form.append('size', a.aspectRatio === '9:16' ? '1024x1536' : '1536x1024');
+    await new Promise(r => setImmediate(r));
+    return w.http(a.url || 'https://api.openlux.ai/v1/images/edits', a.json ? { json: {} } : { form });
+  };
+  const stats = {}; for (const k of ['native16x9', 'sizeRefused', 'openluxImages', 'openluxFailed']) stats[k] = 0;
+  const w = mod.wrapOpenluxThumbnailSize({ render, http }, { getCfg: () => ({ ...mod.DEFAULTS, ...cfg }), stats });
+  return { w, sent, stats };
+}
+const OLX = { route: { provider: 'openlux' }, aspectRatio: '16:9', usageMeta: { category: 'thumbnails' } };
+
+test('v2: only 16:9 Openlux thumbnails with a reference image ask for 1536x864', async () => {
+  const { w, sent, stats } = imageHarness();
+  await Promise.all([w.render(OLX), w.render({ ...OLX, usageMeta: { category: 'image_generation' } })]);
+  await w.render({ ...OLX, aspectRatio: '9:16' });
+  await w.render({ ...OLX, route: { provider: 'surplus' } });
+  await w.render({ ...OLX, url: 'https://api.other.test/v1/images/edits' });
+  await w.render({ ...OLX, json: true });
+  assert.deepEqual(sent.slice(0, 2).sort(), ['1536x1024', '1536x864']);
+  assert.deepEqual(sent.slice(2), ['1024x1536', '1536x1024', '1536x1024', 'json']);
+  assert.equal(stats.native16x9, 1);
+  const off = imageHarness({ native16x9: false }); await off.w.render(OLX); assert.deepEqual(off.sent, ['1536x1024']);
+});
+
+test('v2: a refused size is sent once more with the stock size, other errors pass through', async () => {
+  const bad = (code, message) => Object.assign(new Error(message), { code, detail: { status: Number(code.slice(5)) } });
+  const a = imageHarness({}, async n => { if (n === 1) throw bad('http_400', 'invalid size 1536x864'); return { ok: 1 }; });
+  assert.deepEqual(await a.w.render(OLX), { ok: 1 });
+  assert.deepEqual(a.sent, ['1536x864', '1536x1024']); assert.equal(a.stats.sizeRefused, 1);
+  for (const e of [bad('http_400', 'content policy'), bad('http_500', 'size server error')]) {
+    const b = imageHarness({}, async () => { throw e; });
+    await assert.rejects(b.w.render(OLX), err => err === e); assert.equal(b.sent.length, 1); assert.equal(b.stats.openluxFailed, 1);
+  }
+});
+
+test('v2: install() wires and restores the image functions', () => {
+  const orig = { render: async () => 1, http: async () => 2 }; let cur = orig;
+  const api = mod.install({ getImage: () => cur, setImage: o => { cur = o; }, knobFile: '/nonexistent/knob.json', publishGlobal: false });
+  assert.equal(api.imagePatched, true); assert.notEqual(cur.render, orig.render);
+  api.uninstall(); assert.equal(cur, orig);
 });

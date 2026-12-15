@@ -23,6 +23,13 @@ const DEFAULT_HTTP_MAX = 32;
 const DEFAULT_SQL_TTL_MS = 600000;
 const DEFAULT_SQL_MAX = 2048;
 const MAX_CACHED_ROW_BYTES = 2 * 1024 * 1024;
+// v3.3 (2026-12-14): expired rows used to stay until the same key was asked again, and the only bound was 2,048
+// entries per table. One pass over all finished jobs (GET /api/v1/jobs/:id) left their steps_json twice in memory:
+// 343 MB after 3 h, the only allocation site that grew in every heap snapshot. Now a sweep drops expired rows every
+// 30 s and each table keeps at most this many characters, least recently used first out.
+const DEFAULT_SQL_MAX_CHARS = 32 * 1024 * 1024;
+const DEFAULT_SQL_SWEEP_MS = 30000;
+const TOUCH_AFTER_MS = 5000;
 const MAX_SQL_MATCH_CACHE = 512;
 
 // Deterministic +-20% per-key jitter (0.80..1.20x) so hundreds of jobs loaded together
@@ -180,6 +187,8 @@ function install({
   sqlTtlMs = DEFAULT_SQL_TTL_MS,
   sqlMaxPerTable = DEFAULT_SQL_MAX,
   sqlJitter = true,
+  sqlMaxChars = DEFAULT_SQL_MAX_CHARS,
+  sqlSweepMs = DEFAULT_SQL_SWEEP_MS,
   now = Date.now,
   publishGlobal = true,
 } = {}) {
@@ -189,12 +198,14 @@ function install({
 
   let active = true;
   const stats = {
-    version: 'vf-queue-turbo-v3.2',
+    version: 'vf-queue-turbo-v3.3',
     installedAt: new Date().toISOString(),
     httpTtlMs,
     sqlTtlMs,
     sqlMaxPerTable,
     sqlJitter: !!sqlJitter,
+    sqlMaxChars,
+    sqlSweepMs,
     deadGetDropped: 0,
     httpCacheHits: 0,
     httpCacheMisses: 0,
@@ -205,6 +216,9 @@ function install({
     sqlCacheInvalidations: 0,
     sqlCacheKeyInvalidations: 0,
     sqlCacheSkippedLarge: 0,
+    sqlCacheSwept: 0,
+    sqlCacheEvicted: 0,
+    sqlCacheChars: {},
     sqlByTableHits: {},
     middlewareInstalled: false,
     sqlHookInstalled: false,
@@ -330,6 +344,8 @@ function install({
   let wrappedRun = null;
   let wrappedGet = null;
   const sqlCachesByDb = new WeakMap();
+  const perDbRefs = new Set(); // WeakRef to every per-database Map, so the sweep can reach them
+  let sweepTimer = null;
   const readMatchCache = new Map();
   const writeMatchCache = new Map();
 
@@ -354,12 +370,13 @@ function install({
     if (!perDb) {
       perDb = new Map();
       sqlCachesByDb.set(db, perDb);
+      perDbRefs.add(new WeakRef(perDb));
     }
     let st = perDb.get(tableName);
     if (!st) {
-      // entries: cacheKey ("bucket\0id") -> { value, expiresAt, id }
+      // entries: cacheKey ("bucket\0id") -> { value, expiresAt, id, chars, touchedAt }, least recently used first
       // byId: id -> Set<cacheKey> (for O(1) exact per-job_id invalidation!)
-      st = { entries: new Map(), byId: new Map() };
+      st = { name: tableName, entries: new Map(), byId: new Map(), chars: 0 };
       perDb.set(tableName, st);
     }
     return st;
@@ -369,11 +386,28 @@ function install({
     const existing = st.entries.get(cacheKey);
     if (!existing) return;
     st.entries.delete(cacheKey);
+    st.chars -= existing.chars;
     const set = st.byId.get(existing.id);
     if (set) {
       set.delete(cacheKey);
       if (set.size === 0) st.byId.delete(existing.id);
     }
+  }
+
+  function sweepSqlCache() {
+    const t = now();
+    const chars = {};
+    for (const ref of perDbRefs) {
+      const perDb = ref.deref();
+      if (!perDb) { perDbRefs.delete(ref); continue; }
+      for (const st of perDb.values()) {
+        for (const [cacheKey, entry] of st.entries) {
+          if (t >= entry.expiresAt) { deleteCacheKey(st, cacheKey); stats.sqlCacheSwept++; }
+        }
+        chars[st.name] = (chars[st.name] || 0) + st.chars;
+      }
+    }
+    stats.sqlCacheChars = chars;
   }
 
   function invalidateSqlForWrite(db, src, args) {
@@ -389,13 +423,14 @@ function install({
       if (singleKey !== null) {
         const keys = st.byId.get(singleKey);
         if (keys && keys.size > 0) {
-          for (const k of keys) st.entries.delete(k);
+          for (const k of [...keys]) deleteCacheKey(st, k);
           st.byId.delete(singleKey);
           stats.sqlCacheKeyInvalidations++;
         }
       } else {
         st.entries.clear();
         st.byId.clear();
+        st.chars = 0;
         stats.sqlCacheInvalidations++;
       }
     }
@@ -442,6 +477,11 @@ function install({
           const t = now();
           const hit = st.entries.get(cacheKey);
           if (hit && t < hit.expiresAt) {
+            if (t - hit.touchedAt > TOUCH_AFTER_MS) {
+              hit.touchedAt = t;
+              st.entries.delete(cacheKey);
+              st.entries.set(cacheKey, hit);
+            }
             stats.sqlCacheHits++;
             stats.sqlByTableHits[target.table] = (stats.sqlByTableHits[target.table] || 0) + 1;
             return cloneRow(hit.value);
@@ -450,19 +490,23 @@ function install({
           stats.sqlCacheMisses++;
           const row = origGet.apply(this, args);
           if (row === undefined || (row !== null && typeof row === 'object' && !Array.isArray(row))) {
-            if (estimateRowBytes(row) > MAX_CACHED_ROW_BYTES) {
+            const chars = estimateRowBytes(row);
+            if (chars > MAX_CACHED_ROW_BYTES) {
               stats.sqlCacheSkippedLarge++;
               return row;
             }
-            if (st.entries.size >= sqlMaxPerTable) {
-              const oldest = st.entries.keys().next().value;
-              if (oldest !== undefined) deleteCacheKey(st, oldest);
+            while (st.entries.size > 0 && (st.entries.size >= sqlMaxPerTable || st.chars + chars > sqlMaxChars)) {
+              deleteCacheKey(st, st.entries.keys().next().value);
+              stats.sqlCacheEvicted++;
             }
             st.entries.set(cacheKey, {
               value: cloneRow(row),
               expiresAt: t + jitteredSqlTtl(sqlTtlMs, cacheKey, sqlJitter),
               id,
+              chars,
+              touchedAt: t,
             });
+            st.chars += chars;
             let set = st.byId.get(id);
             if (!set) {
               set = new Set();
@@ -479,12 +523,17 @@ function install({
     StatementProto.run = wrappedRun;
     StatementProto.get = wrappedGet;
     stats.sqlHookInstalled = true;
+    if (sqlSweepMs > 0) {
+      sweepTimer = setInterval(() => { try { sweepSqlCache(); } catch {} }, sqlSweepMs);
+      if (sweepTimer.unref) sweepTimer.unref();
+    }
   }
 
   function uninstall() {
     if (!active) return false;
     active = false;
     api.active = false;
+    if (sweepTimer) { clearInterval(sweepTimer); sweepTimer = null; }
     httpCache.clear();
     if (routerStack && installedLayer) {
       const idx = routerStack.indexOf(installedLayer);
@@ -502,7 +551,7 @@ function install({
     return true;
   }
 
-  const api = { active: true, stats, clearHttpCache, uninstall };
+  const api = { active: true, stats, clearHttpCache, sweepSqlCache, uninstall };
   if (publishGlobal) globalThis.__vfQueueTurbo = api;
   return api;
 }

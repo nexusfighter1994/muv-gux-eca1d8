@@ -115,11 +115,19 @@
   }
   const generation = ++gate.generation;
   gate.free = 0;
+  gate.validUntil = 0;
+  // A hot install can run inside a render. Pool timers must have the same
+  // context as at boot, never the installing job's abort signal or lease.
+  function maintenance(fn) {
+    if (typeof jBr === "undefined" && typeof Mhe === "undefined" && typeof uKr === "undefined") return fn();
+    const scopes = [jBr, Mhe, uKr, m6e, _Ct, ECt];
+    return scopes.reduceRight((next, scope) => () => scope.run(undefined, next), fn)();
+  }
   let probing = false;
   async function probeRender() {
     if (probing || generation !== gate.generation) return;
     const pod = ur.pods.find(p => isStatic(p.id) && p.state === "ready");
-    if (!pod || !S.accepting || creditState() !== "active") { gate.free = 0; return; }
+    if (!pod || !S.accepting || creditState() !== "active") { gate.free = 0; gate.validUntil = 0; return; }
     probing = true;
     const before = gate.reserved;
     const started = Date.now();
@@ -127,6 +135,7 @@
       const info = await _Gn(pod, b7.render);
       if (generation !== gate.generation) return;
       gate.free = 0;
+      gate.validUntil = 0;
       if (!info || info.status !== "healthy" ||
           ![info.concurrency, info.running, info.queued].every(n => Number.isSafeInteger(n) && n >= 0) ||
           info.concurrency < 1 || info.running > info.concurrency) return;
@@ -135,7 +144,7 @@
       gate.validUntil = started + 25000;
       // Subtract admissions since the probe began, including work still uploading.
       gate.free = Math.max(0, info.concurrency - info.running - info.queued - (gate.reserved - before));
-    } catch { if (generation === gate.generation) gate.free = 0; }
+    } catch { if (generation === gate.generation) { gate.free = 0; gate.validUntil = 0; } }
     finally { probing = false; }
   }
   S.canSendRender = canSend;
@@ -161,7 +170,7 @@
     fXa.__vfStaticRender = original;
   }
   if (S.renderTimer) clearInterval(S.renderTimer);
-  S.renderTimer = setInterval(probeRender, 10000);
+  S.renderTimer = maintenance(() => setInterval(probeRender, 10000));
   S.renderTimer.unref?.();
   // Preserve the established explicit timeouts. Never extend the outer lease.
   if (!Hlo.__vfStatic) {
@@ -331,7 +340,7 @@
 
   if (S.timer) clearInterval(S.timer);
   const run = () => tick().then(r => { S.last = { at: new Date().toISOString(), r }; }, e => { S.last = { at: new Date().toISOString(), r: "error", e: String(e && e.stack || e).slice(0, 300) }; S.booting = false; });
-  S.timer = setInterval(run, 60e3); if (S.timer.unref) S.timer.unref();
+  S.timer = maintenance(() => setInterval(run, 60e3)); if (S.timer.unref) S.timer.unref();
   S.status = () => ({ last: S.last, injected: S.injected, log: S.log.slice(-8), pods: ur.pods.filter(p => isStatic(p.id)).map(p => ({ id: p.id, state: p.state, inflight: p.inflight, slots: LM(p), safe: p.safeConcurrency, caps: p.capabilities, endpoint: String(p.endpoint).replace(/:\d+$/, "") })) });
   S.uninstall = () => {
     if (Irt.__vfStaticRender) Irt = Irt.__vfStaticRender;
@@ -343,7 +352,6 @@
     setTimeout(() => { if (wt.__vfStatic) wt = wt.__vfInner; if (hW.__vfStatic) hW = hW.__vfInner; if (WGn.__vfStatic) WGn = WGn.__vfInner; if (Hlo.__vfStatic) Hlo = Hlo.__vfInner; if (S.app) { const st = S.app._router.stack, i = st.indexOf(S.route); if (i >= 0) st.splice(i, 1); } vce = S.vceOrig; delete G.__vfStaticPod; }, 90e3);
     return "uninstalling";
   };
-  run();
-  void probeRender();
+  maintenance(() => { run(); void probeRender(); });
   return "installed host " + S.host;
 })()

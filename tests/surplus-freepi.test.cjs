@@ -7,7 +7,7 @@ const m = require('../node/surplus-model-keys.cjs');
 test('v21b: freepi runs behind every Surplus leg, before the other providers', () => {
   const luna = { provider: 'surplus', id: 'surplus', model: 'gpt-6-luna', effort: 'medium' };
   const cli = { provider: 'cli-proxy', id: 'cli', model: 'x' };
-  const settings = id => ({ ...m.EXTRA_DEFAULTS, retries: 0, enabled: true });
+  const settings = id => ({ ...m.EXTRA_DEFAULTS, retries: 0, enabled: true, freeFirst: false });
   const out = m.withExtraKeyLegs([luna, cli], { has: id => ['ds1017', 'third', 'fourth', 'fifth', 'freepi'].includes(id), settings });
   assert.deepStrictEqual(out.map(l => l.surplusKey || l.provider), ['ds1017', 'third', 'fourth', 'fifth', 'surplus', 'freepi', 'cli-proxy']);
   const only = m.withExtraKeyLegs([luna], { has: id => id === 'freepi', settings });

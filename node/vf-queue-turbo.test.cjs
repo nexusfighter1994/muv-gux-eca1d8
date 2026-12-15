@@ -348,4 +348,70 @@ test('sqlite-default-10m-ttl-and-jittered-expiry-no-herd', () => {
   h.uninstall();
 });
 
+// v3.3: byte budget, sweep of expired rows, least recently used first out, and never a stale or wrong row.
+function makeRowDb(rows) {
+  let gets = 0;
+  class Stmt {
+    constructor(db, sql) { this.database = db; this.source = sql; this.readonly = /^\s*SELECT\b/i.test(sql); }
+    get(id) { gets++; const r = rows.get(id); return r ? { ...r } : undefined; }
+    run(...args) {
+      if (this.source.includes('WHERE job_id = ?')) { const r = rows.get(args[args.length - 1]); if (r) r.steps_json = args[0]; }
+      else for (const r of rows.values()) r.steps_json = 'bulk' + args[0];
+      return { changes: 1 };
+    }
+  }
+  class Db { prepare(sql) { return new Stmt(this, sql); } close() {} }
+  return { Db, gets: () => gets };
+}
+const READ = 'SELECT * FROM pipeline_jobs WHERE job_id = ?';
+const READ2 = 'SELECT stage, steps_json FROM pipeline_jobs WHERE job_id = ?';
+
+test('sql-cache-keeps-to-its-character-budget-lru-first-out', () => {
+  const rows = new Map(Array.from({ length: 50 }, (_, i) => ['j' + i, { job_id: 'j' + i, steps_json: 'x'.repeat(1000) }]));
+  const d = makeRowDb(rows); let clock = 1e6;
+  const h = install({ app: null, Database: d.Db, now: () => clock, sqlMaxChars: 10000, sqlSweepMs: 0, publishGlobal: false });
+  const s = new d.Db().prepare(READ);
+  for (let i = 0; i < 5; i++) s.get('j' + i);
+  clock += 6000; s.get('j0');                       // j0 is used again, so it is no longer the oldest
+  for (let i = 5; i < 14; i++) { clock += 1; s.get('j' + i); if (i % 3 === 0) { clock += 6000; s.get('j0'); } }
+  h.sweepSqlCache();
+  assert.ok(h.stats.sqlCacheChars.pipeline_jobs <= 10000, 'budget exceeded: ' + h.stats.sqlCacheChars.pipeline_jobs);
+  assert.ok(h.stats.sqlCacheEvicted >= 5);
+  let n = d.gets(); s.get('j0'); assert.equal(d.gets(), n, 'the used row must still be cached');
+  n = d.gets(); s.get('j1'); assert.equal(d.gets(), n + 1, 'the unused row must be gone');
+  h.uninstall();
+});
+
+test('sql-cache-sweep-drops-expired-rows-and-counts-back-to-zero', () => {
+  const rows = new Map(Array.from({ length: 30 }, (_, i) => ['j' + i, { job_id: 'j' + i, steps_json: 'y'.repeat(500) }]));
+  const d = makeRowDb(rows); let clock = 1e6;
+  const h = install({ app: null, Database: d.Db, now: () => clock, sqlTtlMs: 60000, sqlSweepMs: 0, publishGlobal: false });
+  const db = new d.Db(), s = db.prepare(READ), s2 = db.prepare(READ2);
+  for (const id of rows.keys()) { s.get(id); s2.get(id); }
+  h.sweepSqlCache(); assert.equal(h.stats.sqlCacheSwept, 0); assert.ok(h.stats.sqlCacheChars.pipeline_jobs > 30000);
+  clock += 80000; h.sweepSqlCache();
+  assert.equal(h.stats.sqlCacheSwept, 60); assert.equal(h.stats.sqlCacheChars.pipeline_jobs, 0);
+  const n = d.gets(); s.get('j3'); assert.equal(d.gets(), n + 1);
+  h.uninstall();
+});
+
+test('sql-cache-never-returns-a-stale-row-in-20000-random-steps', () => {
+  const rows = new Map(Array.from({ length: 40 }, (_, i) => ['j' + i, { job_id: 'j' + i, steps_json: 'v0' }]));
+  const d = makeRowDb(rows); let clock = 1e6, seed = 7; const rnd = n => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+  const h = install({ app: null, Database: d.Db, now: () => clock, sqlTtlMs: 8000, sqlMaxChars: 7000, sqlSweepMs: 0, publishGlobal: false });
+  const db = new d.Db(), reads = [db.prepare(READ), db.prepare(READ2)], one = db.prepare('UPDATE pipeline_jobs SET steps_json = ? WHERE job_id = ?'), bulk = db.prepare('UPDATE pipeline_jobs SET steps_json = ?');
+  for (let i = 0; i < 20000; i++) {
+    if (i % 300 === 299) h.sweepSqlCache();
+    clock += rnd(400); const id = 'j' + rnd(42), k = rnd(100);
+    if (k < 85) { const got = reads[rnd(2)].get(id), want = rows.get(id); assert.equal(got ? got.steps_json : undefined, want ? want.steps_json : undefined, 'stale row at step ' + i); if (got) got.steps_json = 'spoiled by the caller'; }
+    else if (k < 97) one.run('v' + i + 'z'.repeat(rnd(900)), id);
+    else if (k < 98) bulk.run(i);
+    else h.sweepSqlCache();
+  }
+  h.sweepSqlCache(); assert.ok(h.stats.sqlCacheChars.pipeline_jobs >= 0 && h.stats.sqlCacheChars.pipeline_jobs <= 7000);
+  assert.ok(h.stats.sqlCacheHits > 2000 && h.stats.sqlCacheEvicted > 100 && h.stats.sqlCacheSwept > 10, JSON.stringify([h.stats.sqlCacheHits, h.stats.sqlCacheEvicted, h.stats.sqlCacheSwept]));
+  clock += 60000; h.sweepSqlCache(); assert.equal(h.stats.sqlCacheChars.pipeline_jobs, 0, 'the count must return to exactly 0');
+  h.uninstall();
+});
+
 console.log(`ALL ${passed} TESTS PASSED`);

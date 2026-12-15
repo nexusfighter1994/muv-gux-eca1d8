@@ -31,6 +31,11 @@ const { fileURLToPath } = require('node:url');
 const VERSION = 'vf-openasblob-fast-v1';
 const DEFAULT_MAX_BYTES = 25 * 1024 * 1024; // 25 MiB = 26,214,400 bytes
 
+// vf-custom:buffer-release-v1 (2026-12-14): the read buffer is handed back the moment the Blob has copied it.
+// Without this it stays counted as Buffer memory until a full garbage collection (see buffer-release.cjs).
+let releaseBuffer = () => false;
+try { releaseBuffer = require('./buffer-release.cjs').release; } catch {}
+
 function parseMaxBytes(explicit, env = process.env) {
   if (explicit !== undefined && explicit !== null) {
     const n = Number(explicit);
@@ -172,6 +177,7 @@ function install({
         bytes: buf.byteLength,
         elapsedMs: Date.now() - t0,
       };
+      releaseBuffer(buf, 'openAsBlob');
       return blob;
     } catch {
       stats.fallbacks++;

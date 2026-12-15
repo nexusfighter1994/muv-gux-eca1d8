@@ -7,6 +7,7 @@ import {createPodSiglip,combineRank} from './runpod/pod-siglip.mjs';
 import siglipNativeCap from './siglip-native-cap.cjs';
 import pcStatusExtras from './pc-status-extras.cjs';
 import homeOcr from './home-ocr.cjs';
+import homeAwayPod from './home-away-pod.cjs';
 import recoveryHeadroom from './siglip-recovery-headroom.cjs';
 import serverTotalCap from './siglip-server-total-cap.cjs';
 import healthWindow from './siglip-health-window.cjs';
@@ -182,6 +183,8 @@ export function installHomeSiglipAdmission({scheduler,getState,getContext,claim,
     linked.__vfHomeSiglipSignal=true;setEmbedder(linked);
   }
   globalThis.__vfHomeSiglipRecovery=()=>getContext()?.homeSiglipRecovery===true;
+  // the caller holds a SigLIP slot (Home or the server's own); false for work that already runs on the pod
+  globalThis.__vfHomeSiglipNative=()=>{const c=getContext();return c?.homeSiglipRecovery===true||c?.leases?.has?.('siglip')===true;};
   globalThis.__vfHomeSiglipBuffers=createHomeSiglipBufferBudget();
   let migrated=0;
   for(const waiter of getState().waiters)if(waiter.resourceKey==='siglip'&&!waiter.homeKind){waiter.homeKind='siglip-home-candidate';migrated++;}
@@ -244,6 +247,8 @@ export function installHomeSiglipStartup(deps){
     globalThis.__vfHomeSiglipHealth=health;
     queue.health=health;
     homeOcr.start({scheduler:deps.scheduler,client,fflow,queue});
+    // vf-custom:home-away-pod-v1 (2026-12-14): without the Home PC, OCR and ranking go to the Vultr pod instead of one native slot.
+    void homeAwayPod.start({client,fflow}).catch(error=>console.warn('[home-away-pod] not installed:',error?.message));
     clearInterval(timer);
   };
   timer=setInterval(()=>{try{connect();}catch(error){console.warn('[home-siglip] startup deferred',error?.name);}},1000);timer.unref();

@@ -5,7 +5,7 @@ import re
 
 def patch_node(text):
     marker='/* vf-custom:independent-home-queue-k5 */'
-    if marker in text:return patch_direct(text)
+    if marker in text:return add_aux_checks(patch_direct(text))
     if 'function dHo(e,{jobId:t,job:r,checkAbort:n,priority:o,resourceKey:i,taskClass:a,opKey:s,quality:c,signal:l,chunkId:u,segmentId:d,onWait:p})' in text:
         return patch_20261208_node(text)
     if 'function Sqr(e,{jobId:t,job:r,checkAbort:n,priority:o,resourceKey:i,taskClass:a,opKey:s,quality:c,signal:l,chunkId:u,segmentId:d,onWait:p})' in text:
@@ -199,7 +199,19 @@ def patch_20261208_node(text):
     hook = patch_direct(home_hook())
     hook = re.sub(r'\b(?:' + '|'.join(map(re.escape, bindings)) + r')\b',
                   lambda m: bindings[m.group(0)], hook)
-    return text + '\n' + hook
+
+    return add_aux_checks(text + '\n' + hook)
+
+
+def add_aux_checks(text):
+    from pathlib import Path
+    if text.count('c=await s(()=>(a.detectBlackLead||Fyo)(e))') != 1:
+        return text
+    for name in ('black-install.js','gop-install.js'):
+        code = (Path(__file__).parent / 'node' / name).read_text(encoding='utf-8').strip()
+        if code not in text:
+            text += '\n' + code + '\n'
+    return text
 
 
 def patch_current_node(text):

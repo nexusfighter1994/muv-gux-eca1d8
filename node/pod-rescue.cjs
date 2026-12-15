@@ -8,6 +8,7 @@
 // Home Motion native recoveries (Home render fell back, mostly > 15 s) are handled the same way.
 // Knob (hot, read every 2 s): /data/runtime/vf-pod-rescue.json {"enabled": true, "recovery": true, ...}.
 const fs = require('node:fs');
+const { AsyncLocalStorage } = require('node:async_hooks');
 
 const VERSION = 'pod-rescue-v1';
 const FILE = '/data/runtime/vf-pod-rescue.json';
@@ -54,11 +55,21 @@ function anySignal(a, b) {
   return typeof AbortSignal.any === 'function' ? AbortSignal.any([a, b]) : b;
 }
 
-function createRescue(native, { settings = createSettingsReader(), now = Date.now, log = () => {} } = {}) {
-  const entries = [];
+// A static agent shares its transport slots with trims. Only the browser
+// probe measures actual render capacity. Never treat its cumulative count as free.
+function staticWindow(host = globalThis.__vfStaticPod) {
+  if (!host) return null;
+  const { pods, staticRender } = host.view();
+  if (!pods.some(p => p.provider === 'Vultr') ||
+      pods.some(p => p.provider !== 'Vultr' && p.state === 'ready' && p.capabilities?.render)) return null;
+  return staticRender?.fresh && Number.isSafeInteger(staticRender.available) ? staticRender.available : 0;
+}
+
+function createRescue(native, { settings = createSettingsReader(), now = Date.now, log = () => {},
+  renderWindow = staticWindow, entries = [] } = {}) {
   const recent = [];
   const stats = { version: VERSION, registered: 0, rescued: 0, local: 0, pod: 0, podFailed: 0, spinups: 0,
-    ticks: 0, waiting: 0, lastRescueAt: null, errors: 0 };
+    ticks: 0, waiting: 0, lastRescueAt: null, errors: 0, policy: 3, customMoved: 0, maxStaticBatch: 0 };
   let lastSpin = -Infinity;
 
   function handles(workload) {
@@ -68,12 +79,14 @@ function createRescue(native, { settings = createSettingsReader(), now = Date.no
 
   // runLocal(signal, guard) queues the work locally; runPod() runs it through the app's pod path.
   // priority > 0 goes to the pod before older plain waits: Home Motion recoveries hold a Home scope while they wait.
-  function race({ jobId, workload, runLocal, runPod, priority = 0 }) {
+  function race({ jobId, workload, runLocal, runPod, priority = 0, custom = false }) {
     const state = { started: false, rescued: false };
+    // The timer does not own the original segment, heartbeat or cancellation scope.
+    const resume = AsyncLocalStorage.bind(runPod);
     const ac = new AbortController();
     stats.registered++;
     return new Promise((resolve, reject) => {
-      const entry = { jobId, workload, priority: Number(priority) || 0, at: now(), state, done: false,
+      const entry = { jobId, workload, custom, bound: true, priority: Number(priority) || 0, at: now(), state, done: false,
         rescue() {
           if (state.started || state.rescued || entry.done) return false;
           state.rescued = true;
@@ -82,7 +95,7 @@ function createRescue(native, { settings = createSettingsReader(), now = Date.no
           // One grant per moved entry: the pool's acquire wrapper lets only granted calls take a pod slot while
           // entries wait here (runpod-pool.cjs rescueFair), so the order above is the order pods are handed out.
           (globalThis.__vfPodRescueGrants || (globalThis.__vfPodRescueGrants = [])).push(Date.now());
-          Promise.resolve().then(runPod).then(v => { entry.done = true; stats.pod++; resolve(v); },
+          Promise.resolve().then(resume).then(v => { entry.done = true; stats.pod++; resolve(v); },
             e => { entry.done = true; stats.podFailed++; reject(e); });
           return true;
         } };
@@ -111,6 +124,12 @@ function createRescue(native, { settings = createSettingsReader(), now = Date.no
       } catch (e) { stats.errors++; }
       return 0;
     }
+    let window;
+    try { window = renderWindow(); } catch { stats.errors++; return 0; }
+    if (window !== null) {
+      if (!Number.isSafeInteger(window) || window <= 0) return 0;
+      free = Math.min(free, window);
+    }
     let moved = 0;
     // Order: flagged entries first, then the app's own job priority (finish-first: the further a video is, the
     // smaller its priority string), then oldest. 21.11. 15:40Z: by age alone the last 44 animations of 4fc5eb4b
@@ -119,13 +138,28 @@ function createRescue(native, { settings = createSettingsReader(), now = Date.no
     try { jobPrio = typeof native.jobPriorities === 'function' ? native.jobPriorities() : null; } catch { jobPrio = null; }
     const pk = e => { const v = jobPrio && jobPrio.get(e.jobId); return v === undefined || v === null ? '~' : String(v); };
     const order = (a, b) => (b.priority || 0) - (a.priority || 0) || (pk(a) < pk(b) ? -1 : pk(a) > pk(b) ? 1 : 0) || a.at - b.at;
-    for (const entry of [...entries].sort(order)) {
-      if (moved >= Math.min(free, cfg.maxPerTick)) break;
-      let on = false;
-      try { on = native.poolOn(entry.workload); } catch { on = false; }
-      if (!on) continue;
-      if (entry.rescue()) { moved++; recent.push(t); }
+    // Old entries predate context binding. Leave them at their local position.
+    const allowed = new Map();
+    const pending = entries.filter(e => {
+      if (!e.bound) return false;
+      if (!allowed.has(e.workload)) {
+        try { allowed.set(e.workload, !!native.poolOn(e.workload)); } catch { allowed.set(e.workload, false); }
+      }
+      return allowed.get(e.workload);
+    }).sort(order);
+    while (pending.length && moved < Math.min(free, cfg.maxPerTick)) {
+      const first = pending[0], protect = e => /^[012]\||^[34]\|00\|/.test(pk(e));
+      let index = 0;
+      if (!first.priority && !protect(first)) {
+        const preferred = pending.findIndex(e => !protect(e) && e.custom);
+        if (preferred >= 0) index = preferred;
+      }
+      const [entry] = pending.splice(index, 1);
+      if (!entry.rescue()) continue;
+      if (entry.custom) stats.customMoved++;
+      moved++; recent.push(t);
     }
+    if (window !== null) stats.maxStaticBatch = Math.max(stats.maxStaticBatch, moved);
     if (moved) log(`moved ${moved} waiting render(s) to the pod (${entries.length - moved} still waiting)`);
     return moved;
   }
@@ -143,6 +177,8 @@ function wrapRendererLane(orig, rescue, { isRemote }) {
     proxy.run = function (j, l, f, o) {
       if (l !== lane || isRemote(workload)) return sched.run(j, l, f, o);
       return rescue.race({ jobId: j, workload,
+        custom: lane === 'frameshift' && workload === 'animations' && label === 'Custom animation' &&
+          o?.taskClass === 'animation-render',
         runLocal: (signal, guard) => sched.run(j, l, guard(f), { ...(o || {}), signal: anySignal(o && o.signal, signal) }),
         runPod: () => wrapped(j, lane, label, f, opts) });
     };
@@ -213,4 +249,43 @@ function install({ native, od, scheduler, log = m => console.log('[vf-pod-rescue
   return api;
 }
 
-module.exports = { VERSION, FILE, DEFAULTS, createSettingsReader, createRescue, wrapRendererLane, wrapRecoveryRun, install, RescueAbort, guarded };
+// The interval in install() dispatches through rescue.tick. Keep its identity,
+// outstanding local promises and accounting when upgrading a v1 instance.
+function upgradeLive({api, native, od, settings = createSettingsReader(), renderWindow}) {
+  const r = api?.rescue, current = od.get();
+  if (api?.version !== VERSION || !api.timer || api.tick !== r?.tick || api.stats !== r.stats ||
+      current?.__vfPodRescue !== VERSION || typeof current.original !== 'function' ||
+      !Array.isArray(r.entries) || (r.policy && (r.policy.version!==2 || r.stats().policy!==2)) ||
+      r.entries.some(e => !e.done && !e.state.started &&
+        !e.state.rescued && e.priority > 0) || !Object.isExtensible(r) || !Object.isExtensible(api))
+    throw Error('Unsupported or busy rescue owner');
+  const prev = { race:r.race, tick:r.tick, stats:r.stats, policy:r.policy };
+  const next = createRescue(native, { settings, renderWindow, entries:r.entries,
+    log: msg => console.log('[vf-pod-rescue] ' + msg) });
+  const wrapped = wrapRendererLane(current.original, r, {isRemote:native.isRemote});
+  function stats() {
+    const a=prev.stats(), b=next.stats();
+    for (const k of ['registered','rescued','local','pod','podFailed','spinups','ticks','errors']) b[k]+=a[k];
+    b.customMoved+=a.customMoved||0;
+    b.maxStaticBatch=Math.max(b.maxStaticBatch,a.maxStaticBatch||0);
+    b.lastRescueAt ||= a.lastRescueAt;
+    return b;
+  }
+  function restore() {
+    od.set(current);
+    r.race=prev.race; api.tick=r.tick=prev.tick; api.stats=r.stats=prev.stats;
+    if(prev.policy)r.policy=prev.policy;else delete r.policy;
+  }
+  const policy={version:3,stats:next.stats,undo(){
+    if (r.race!==next.race || r.tick!==next.tick || od.get()!==wrapped || r.stats!==stats) return false;
+    restore(); return true;
+  }};
+  try {
+    r.race=next.race; api.tick=r.tick=next.tick; api.stats=r.stats=stats;
+    r.policy=policy; od.set(wrapped);
+    if (od.get()!==wrapped || stats().policy!==3) throw Error('Rescue readback failed');
+  } catch (e) { restore(); throw e; }
+  return policy;
+}
+
+module.exports = { VERSION, FILE, DEFAULTS, staticWindow, upgradeLive, createSettingsReader, createRescue, wrapRendererLane, wrapRecoveryRun, install, RescueAbort, guarded };
