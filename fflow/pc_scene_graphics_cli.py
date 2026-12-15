@@ -3,6 +3,19 @@ import base64,fcntl,hashlib,json,os,random,re,sys,tempfile,time,urllib.request,u
 from pathlib import Path
 from contextlib import redirect_stdout,closing
 from pc_node_normalize_cli import _load_hook
+def _plain_fetch(url,video,*,cap,deadline,stats=None):
+    digest=hashlib.sha256();size=0
+    with urllib.request.urlopen(url,timeout=20) as response,video.open('wb') as stream:
+        while True:
+            if time.monotonic()>deadline-15:raise TimeoutError('Home scene budget')
+            block=response.read(256*1024)
+            if not block:break
+            size+=len(block)
+            if size>cap:raise ValueError('Source cap')
+            stream.write(block);digest.update(block)
+    return digest.hexdigest(),size
+try:from pc_source_cache import fetch as _source_fetch  # vf-custom:scene-source-cache-v1
+except Exception:_source_fetch=_plain_fetch
 PHASE='validate'
 # The caller (node/home-scenes.mjs) keeps the native fallback reserve; this only bounds one attempt.
 MAX_BUDGET_S=360
@@ -152,16 +165,11 @@ def attempt(r):
     out=root/'home-scene-previews'/r['jobId']/identifier
     try:
         with tempfile.TemporaryDirectory(prefix='vf-scene-source-') as folder:
-            PHASE='download';video=Path(folder)/'source.mp4';digest=hashlib.sha256();size=0
-            with urllib.request.urlopen(url,timeout=20) as response,video.open('wb') as stream:
-                while True:
-                    if time.monotonic()>deadline-15:raise TimeoutError('Home scene budget')
-                    block=response.read(256*1024)
-                    if not block:break
-                    size+=len(block)
-                    if size>cap:raise ValueError('Source cap')
-                    stream.write(block);digest.update(block)
-            source=dict(sha256=digest.hexdigest(),size=size)
+            PHASE='download';video=Path(folder)/'source.mp4'
+            # vf-custom:scene-source-cache-v1 (2026-12-15): the clip comes through the shared FFlow source cache
+            # (pc_source_cache.py): one ClipVault download per clip and hour instead of one per scene request.
+            sha,size=_source_fetch(url,video,cap=cap,deadline=deadline,stats=TIMING)
+            source=dict(sha256=sha,size=size)
             PHASE='health';fresh,capability=wait_for_slot(hook,home,token,None,hook.http_request(home,token,'GET','/health',timeout=HEALTH_TIMEOUT_S),
                 None,deadline)
             if not slot_free(fresh,capability):return {'offloaded':False,'reason':full_reason(fresh)}

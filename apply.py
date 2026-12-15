@@ -128,7 +128,7 @@ def fflow():
     if not retention.get('nativeReplacement'):
         raise RuntimeError('Reviewed native FX directory protection is required by this release')
     note('fflow.nativeFxDirectoryProtection', True)
-    for name in ('mod_flags.py', 'mod_boot.py', 'pc_ffmpeg_protocol.py', 'pc_transfer_limits.py', 'pc_ffmpeg_hook.py', 'pc_scene_hook.py', 'ffmpeg_slot_cleanup.py', 'pc_home_queue.py', 'pc_home_pool.py', 'pc_black_cli.py', 'pc_node_normalize_cli.py', 'pc_node_media_cli.py', 'pc_node_media_recipes.py', 'pc_scene_graphics_cli.py', 'ffmpeg_duration_timeout.py'):
+    for name in ('mod_flags.py', 'mod_boot.py', 'pc_ffmpeg_protocol.py', 'pc_transfer_limits.py', 'pc_ffmpeg_hook.py', 'pc_scene_hook.py', 'ffmpeg_slot_cleanup.py', 'pc_home_queue.py', 'pc_home_pool.py', 'pc_black_cli.py', 'pc_node_normalize_cli.py', 'pc_node_media_cli.py', 'pc_node_media_recipes.py', 'pc_scene_graphics_cli.py', 'pc_source_cache.py', 'ffmpeg_duration_timeout.py'):
         shutil.copy2(HERE / 'fflow' / name, CORE / name)
     # lean-scenes-v1 (2026-12-14): the same cuts for ~38 % less CPU, only onto the stock file it was tested with
     import hashlib
