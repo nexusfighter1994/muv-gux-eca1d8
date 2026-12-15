@@ -296,3 +296,179 @@ test('fetch takes a composite made through relays and is cancelled by the long-l
     });
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 });
+
+// ---- version 2: unpin (2026-12-15, API memory leak) ----
+// Node 22.23.5 keeps a composite with a timeout input in an internal set from the moment it is made. One that nobody
+// listens to stays there after it was aborted, with its abort reason, whose stack holds the functions that ran.
+async function settleGc() { for (let i = 0; i < 6; i++) { await new Promise(resolve => setImmediate(resolve)); global.gc(); } }
+// One "request": its data, its own controller, a composite with a timeout that is only handed on (as the app does),
+// and the controller aborted from a function that holds the data (as the app's cleanup does).
+function request(i, extraSources = []) {
+  const big = { img: 'data:image/jpeg;base64,' + 'A'.repeat(100000 + i) };
+  const ctrl = new AbortController();
+  const inner = AbortSignal.any([...extraSources, ctrl.signal, AbortSignal.timeout(600000)]);
+  const outer = AbortSignal.any([inner, new AbortController().signal]);
+  const onAbort = () => {};
+  outer.addEventListener('abort', onAbort);
+  const finish = () => { ctrl.abort(); return big.img.length; };
+  finish();
+  outer.removeEventListener('abort', onAbort);
+  return { data: new WeakRef(big), signal: new WeakRef(inner) };
+}
+const aliveOf = (refs, key) => refs.filter(ref => ref[key].deref() !== undefined).length;
+
+test('unpin: an aborted composite with a timeout that nobody listens to lets go of its caller\'s data', { skip: !hasGc }, async t => {
+  const N = 30;
+  const without = await withRelay({ unpin: false }, async api => {
+    const refs = []; for (let i = 0; i < N; i++) refs.push(request(i));
+    await settleGc();
+    assert.strictEqual(api.stats.unpinned, 0);
+    return [aliveOf(refs, 'data'), aliveOf(refs, 'signal')];
+  });
+  t.diagnostic(`Node alone: data kept ${without[0]}/${N}, composites kept ${without[1]}/${N}`);
+  if (without[0] === 0) t.diagnostic('Node no longer keeps them: the unpin may have become unnecessary');
+  await withRelay({}, async api => {
+    const refs = []; for (let i = 0; i < N; i++) refs.push(request(i));
+    await settleGc();
+    assert.strictEqual(aliveOf(refs, 'data'), 0, 'data still alive');
+    assert.strictEqual(aliveOf(refs, 'signal'), 0, 'composites still alive');
+    assert.strictEqual(api.stats.unpinned, N);
+    assert.deepStrictEqual([api.stats.unpinErrors, api.stats.errors], [0, 0], String(api.stats.lastUnpinError || api.stats.lastError));
+  });
+});
+
+test('unpin: the same on a source that is used often (relays), and the relays are let go too', { skip: !hasGc }, async t => {
+  const N = 40;
+  const run = options => withRelay(options, async api => {
+    const job = new AbortController(); const keep = [AbortSignal.any([job.signal]), AbortSignal.any([job.signal])];
+    const refs = []; for (let i = 0; i < N; i++) refs.push(request(i, [job.signal]));
+    await settleGc();
+    const out = { data: aliveOf(refs, 'data'), signals: aliveOf(refs, 'signal'), relays: api.inspect(job.signal).relays, relayed: api.stats.relayed, errors: api.stats.errors + api.stats.unpinErrors };
+    job.abort('end'); assert.strictEqual(keep[0].reason, 'end');
+    return out;
+  });
+  const without = await run({ hotAfter: 1, rotate: 2, unpin: false });
+  t.diagnostic(`Node alone: data kept ${without.data}/${N}, composites kept ${without.signals}/${N}, relays still attached ${without.relays}`);
+  const fixed = await run({ hotAfter: 1, rotate: 2 });
+  assert.ok(fixed.relayed >= N, 'went through relays: ' + fixed.relayed);
+  assert.deepStrictEqual([fixed.data, fixed.signals, fixed.errors], [0, 0, 0]);
+  assert.ok(fixed.relays <= 3, 'relays still attached: ' + fixed.relays);
+});
+
+test('unpin: the composite still aborts when its timeout fires, for a listener, a polled reference and a lone timeout', { skip: !hasGc }, () => withRelay({}, async api => {
+  const job = new AbortController();
+  const polled = AbortSignal.any([job.signal, AbortSignal.timeout(1500)]);
+  const lone = AbortSignal.any([AbortSignal.timeout(1500)]);
+  let reason = null; let late = 0;
+  (() => { AbortSignal.any([job.signal, AbortSignal.timeout(1500)]).addEventListener('abort', event => { reason = event.target.reason; }, { once: true }); })();
+  assert.strictEqual(api.stats.unpinned, 3);
+  await collect(3);
+  assert.strictEqual(polled.aborted, false, 'the timeout fired before the late listener could be added (slow machine)');
+  polled.addEventListener('abort', () => { late += 1; });     // a listener that comes after the unpin
+  await collect(2);
+  await sleep(2200);
+  assert.ok(reason && reason.name === 'TimeoutError', 'listener got: ' + (reason && reason.name));
+  assert.deepStrictEqual([polled.aborted, polled.reason.name, lone.aborted, lone.reason.name, late], [true, 'TimeoutError', true, 'TimeoutError', 1]);
+  assert.strictEqual(job.signal.aborted, false);
+}));
+
+test('unpin: leaves no listener behind, and a source abort reaches listeners as before', () => withRelay({}, api => {
+  const ctrl = new AbortController();
+  const signal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(600000)]);
+  assert.strictEqual(listeners(signal), 0);
+  const seen = [];
+  signal.addEventListener('abort', event => seen.push(event.target.reason));
+  signal.addEventListener('abort', () => seen.push('once'), { once: true });
+  const reason = new Error('stop');
+  ctrl.abort(reason);
+  assert.deepStrictEqual(seen, [reason, 'once']);
+  assert.deepStrictEqual([signal.aborted, signal.reason, listeners(signal)], [true, reason, 1]);
+  const plain = AbortSignal.any([new AbortController().signal]);          // no timeout input: left alone
+  assert.strictEqual(listeners(plain), 0);
+  assert.strictEqual(api.stats.unpinned, 1);
+}));
+
+test('unpin: a timeout input whose timer fired long ago is not kept for good', { skip: !hasGc }, async t => {
+  const run = options => withRelay(options, async api => {
+    const live = new AbortController(); const box = {};
+    (() => { box.timeout = AbortSignal.timeout(30); })();
+    const ref = new WeakRef(box.timeout);
+    await sleep(150);
+    (() => { const made = AbortSignal.any([live.signal, box.timeout]); assert.deepStrictEqual([made.aborted, made.reason.name], [true, 'TimeoutError']); })();
+    box.timeout = null;
+    await settleGc();
+    return [ref.deref() !== undefined, api.stats.timeoutsUnpinned, api.stats.unpinned];
+  });
+  const without = await run({ unpin: false });
+  t.diagnostic('Node alone keeps the fired timeout signal: ' + without[0]);
+  assert.deepStrictEqual(await run({}), [false, 1, 0]);
+});
+
+test('unpin: other iterables, already aborted inputs and odd arguments', { skip: !hasGc }, () => withRelay({}, async api => {
+  const ctrl = new AbortController();
+  const fromSet = AbortSignal.any(new Set([ctrl.signal, AbortSignal.timeout(600000)]));
+  function* generate() { yield ctrl.signal; yield AbortSignal.timeout(600000); }
+  const fromGenerator = AbortSignal.any(generate());
+  assert.strictEqual(api.stats.unpinned, 2);
+  const gone = AbortSignal.abort('gone');
+  const born = AbortSignal.any([gone, AbortSignal.timeout(600000)]);
+  assert.deepStrictEqual([born.aborted, born.reason, api.stats.unpinned], [true, 'gone', 2]);
+  const codeOf = fn => { try { fn(); return 'no error'; } catch (error) { return error.code || error.name; } };
+  for (const bad of [[1], [null], undefined, 5, [ctrl.signal, {}]]) assert.strictEqual(codeOf(() => AbortSignal.any(bad)), codeOf(() => api.native.call(AbortSignal, bad)), 'argument ' + String(bad));
+  ctrl.abort('end');
+  assert.deepStrictEqual([fromSet.reason, fromGenerator.reason], ['end', 'end']);
+  assert.deepStrictEqual([api.stats.unpinErrors, api.stats.errors], [0, 0], String(api.stats.lastUnpinError));
+}));
+
+test('unpin: can be switched off while running, and stops itself after repeated errors', () => withRelay({ maxErrors: 3 }, api => {
+  const ctrl = new AbortController();
+  AbortSignal.any([ctrl.signal, AbortSignal.timeout(600000)]);
+  assert.strictEqual(api.stats.unpinned, 1);
+  api.state.unpin = false;
+  AbortSignal.any([ctrl.signal, AbortSignal.timeout(600000)]);
+  assert.strictEqual(api.stats.unpinned, 1);
+  api.state.unpin = true;
+  // a signal whose listener calls fail: any() must still return Node's result
+  const add = EventTarget.prototype.addEventListener; let made = [];
+  EventTarget.prototype.addEventListener = function (type, listener, options) { if (listener && listener.name === 'vfAnyUnpin') throw new Error('boom'); return add.call(this, type, listener, options); };
+  try { for (let i = 0; i < 5; i++) made.push(AbortSignal.any([ctrl.signal, AbortSignal.timeout(600000)])); }
+  finally { EventTarget.prototype.addEventListener = add; }
+  assert.deepStrictEqual([made.length, api.stats.unpinErrors, api.state.unpin, api.state.enabled], [5, 3, false, true]);
+  ctrl.abort('x');
+  for (const signal of made) assert.strictEqual(signal.reason, 'x');
+}));
+
+test('unpin: same result as Node for random graphs with timeouts, listeners that come and go, and aborts', () => withRelay({ hotAfter: 2, rotate: 2 }, api => {
+  let compared = 0;
+  for (let seed = 1; seed <= 200; seed++) {
+    const next = rng(5000 + seed); const pick = n => Math.floor(next() * n);
+    const make = anyFn => { const w = world(anyFn); w.handlers = new Map();
+      w.timeout = () => { w.signals.push(AbortSignal.timeout(600000)); };
+      w.listenOnce = index => { const signal = w.signals[index]; if (!signal) return; const handler = () => { w.fired.push(index); }; w.handlers.set(index, handler); signal.addEventListener('abort', handler); };
+      w.unlisten = index => { const signal = w.signals[index]; const handler = w.handlers.get(index); if (signal && handler) { signal.removeEventListener('abort', handler); w.handlers.delete(index); } };
+      return w; };
+    const a = make(signals => api.native.call(AbortSignal, signals)); const b = make(signals => AbortSignal.any(signals));
+    a.root(); b.root(); a.timeout(); b.timeout();
+    for (let step = 0; step < 60; step++) {
+      const roll = next(); const size = a.signals.length;
+      if (roll < 0.10) { a.root(); b.root(); }
+      else if (roll < 0.22) { a.timeout(); b.timeout(); }
+      else if (roll < 0.70) { const picks = []; const n = 1 + pick(4); for (let i = 0; i < n; i++) picks.push(pick(size)); const usable = picks.filter(i => a.signals[i]); a.composite(usable); b.composite(usable); }
+      else if (roll < 0.84) { const index = pick(size); a.listenOnce(index); b.listenOnce(index); }
+      else if (roll < 0.92) { const index = pick(size); a.unlisten(index); b.unlisten(index); }
+      else { const k = pick(a.controllers.length); const reason = { why: 'seed ' + seed + ' step ' + step }; a.abort(k, reason); b.abort(k, reason); }
+      const sa = a.snapshot(); const sb = b.snapshot();
+      for (let i = 0; i < sa.length; i++) {
+        if (sa[i] === null || sb[i] === null) { assert.strictEqual(sa[i], sb[i], `seed ${seed} step ${step}: signal ${i} exists in one world only`); continue; }
+        if (sa[i][0] !== sb[i][0] || sa[i][1] !== sb[i][1]) assert.fail(`seed ${seed} step ${step}: signal ${i} differs`);
+        // a source that is used often carries the one relay listener: only composites are compared here
+        if (a.signals[i][api.symbols.composite] === true) assert.strictEqual(listeners(b.signals[i]), listeners(a.signals[i]), `seed ${seed} step ${step}: listener count of signal ${i}`);
+        compared += 1;
+      }
+    }
+    assert.deepStrictEqual(b.fired.slice().sort((x, y) => x - y), a.fired.slice().sort((x, y) => x - y), `seed ${seed}: fired listeners differ`);
+  }
+  assert.ok(compared > 100000, 'states compared: ' + compared);
+  assert.ok(api.stats.unpinned > 1000, 'composites unpinned: ' + api.stats.unpinned);
+  assert.deepStrictEqual([api.stats.unpinErrors, api.stats.errors], [0, 0], String(api.stats.lastUnpinError || api.stats.lastError));
+}));

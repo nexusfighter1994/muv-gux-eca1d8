@@ -1158,13 +1158,17 @@ export function installCustom({ app, db, requireOwner, runtimePath }) {
 // garbage collection slower (API stalls). Installed once at load, before the app runs.
 // Off: /data/runtime/vf-abort-any-relay.json {"enabled": false} (read at start), at run time
 // globalThis.__vfAnyRelay.uninstall(). Any failure here leaves Node's own function in place.
+// Since 2026-12-15 the same module also takes composites with a timeout input out of Node's keep-alive set right
+// after they are made (API memory leak: 96,225 aborted composites kept for good, each holding its caller's data).
+// Only that part off: knob {"unpin": false}, at run time globalThis.__vfAnyRelay.state.unpin = false.
 try {
-  let relayEnabled = true;
+  let relayEnabled = true, unpinEnabled = true;
   try {
     const knob = JSON.parse(fs.readFileSync('/data/runtime/vf-abort-any-relay.json', 'utf8'));
     if (knob && knob.enabled === false) relayEnabled = false;
+    if (knob && knob.unpin === false) unpinEnabled = false;
   } catch { /* no knob file: on */ }
-  if (relayEnabled && !globalThis.__vfAnyRelay) globalThis.__vfAnyRelay = abortAnyRelay.install({});
+  if (relayEnabled && !globalThis.__vfAnyRelay) globalThis.__vfAnyRelay = abortAnyRelay.install({ unpin: unpinEnabled });
 } catch (error) {
   console.warn('[vf-custom] abort-any-relay not installed: ' + (error && error.message));
 }

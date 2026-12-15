@@ -14,7 +14,21 @@
 // source). Each relay takes a handful of composites and is let go as soon as none of them is alive any more, so
 // nothing accumulates on the long-lived source and every cleanup walk is a few entries long.
 // Sources that are used rarely, timeout signals and everything unusual go to Node's function untouched.
-const VERSION = 1;
+//
+// Version 2 (2026-12-15, API memory leak, owner: "finde das problem und fixe es"): unpin.
+// Node 22.23.5 puts every composite that has a timeout signal among its direct inputs into an internal set
+// (gcPersistentSignals) the moment it is made, and takes it out again only when an 'abort' listener is removed from
+// it or when all its sources are gone. A composite nobody listens to (one that is only handed on to the next any()
+// call, or only polled) therefore stays in that set for good once it was aborted, as long as one source lives.
+// Such a composite keeps its abort reason, and the AbortError that controller.abort() makes still carries its
+// unformatted stack: the functions that were running, with everything they hold (search rounds, the contact-sheet
+// images of the AI checks). Measured on the live API after 6.7 h: 96,225 such composites, heap +80 MB/h.
+// Rebuilt in a throwaway process: 30 of 30 kept, with the unpin 0 of 30.
+// The unpin adds and removes one listener right after any() returns. That is Node's own way out of the set; from
+// then on the composite is treated like one without a timeout input: kept while somebody listens, free otherwise.
+// The timeout signal itself stays where Node put it, so the timeout still fires.
+// Off at runtime: AbortSignal.any.__vfAnyRelay.state.unpin = false. At start: knob {"unpin": false}.
+const VERSION = 2;
 
 function positiveInt(value, fallback) { const n = Number(value); return Number.isInteger(n) && n > 0 ? n : fallback; }
 
@@ -50,8 +64,9 @@ function install(options = {}) {
   const ROTATE = positiveInt(options.rotate, 8);         // composites per relay
   const MAX_ERRORS = positiveInt(options.maxErrors, 20); // after this many internal errors everything goes native again
   const stats = { version: VERSION, installedAt: new Date().toISOString(), hotAfter: HOT_AFTER, rotate: ROTATE, calls: 0, native: 0, relayed: 0,
-    hubs: 0, relays: 0, detached: 0, sweeps: 0, hubAborts: 0, relayAborts: 0, errors: 0, lastError: null };
-  const state = { enabled: options.enabled !== false };
+    hubs: 0, relays: 0, detached: 0, sweeps: 0, hubAborts: 0, relayAborts: 0, errors: 0, lastError: null,
+    unpinned: 0, timeoutsUnpinned: 0, unpinErrors: 0, lastUnpinError: null };
+  const state = { enabled: options.enabled !== false, unpin: options.unpin !== false };
   const rootState = new WeakMap();  // source signal -> { uses, hub }
   const relayOf = new WeakMap();    // relay signal -> relay record
 
@@ -207,16 +222,55 @@ function install(options = {}) {
     return changed ? { list, used } : null;
   }
 
-  function any(signals) {
-    stats.calls += 1;
-    if (!state.enabled) { stats.native += 1; return native.call(this, signals); }
+  // Node's own way out of its keep-alive set: the removal of the last 'abort' listener.
+  const unpinListener = function vfAnyUnpin() {};
+  function toggle(signal) {
+    signal.addEventListener('abort', unpinListener);
+    signal.removeEventListener('abort', unpinListener);
+  }
+
+  // Takes a new composite out of Node's keep-alive set when Node put it there only because of a timeout input.
+  function unpin(signals, result) {
+    let pinned = false;
+    if (Array.isArray(signals)) {
+      for (let i = 0; i < signals.length; i++) {
+        const signal = signals[i];
+        if (signal === null || typeof signal !== 'object' || signal[symbols.timeout] !== true) continue;
+        pinned = true;
+        // Node puts a timeout input into the set again even when its timer has fired long ago; nothing takes it out.
+        if (signal.aborted) { toggle(signal); stats.timeoutsUnpinned += 1; }
+      }
+    } else {
+      // any other iterable cannot be read twice: look at what the composite hangs on
+      const sources = result[symbols.sources];
+      if (sources) for (const ref of sources) { const root = ref.deref(); if (root !== undefined && root[symbols.timeout] === true) { pinned = true; break; } }
+    }
+    if (pinned && !result.aborted) { toggle(result); stats.unpinned += 1; }
+  }
+
+  function relayedAny(self, signals) {
+    if (!state.enabled) { stats.native += 1; return native.call(self, signals); }
     let planned = null;
     try { planned = plan(signals); } catch (error) { fail(error); planned = null; }
-    if (planned === null) { stats.native += 1; return native.call(this, signals); }
+    if (planned === null) { stats.native += 1; return native.call(self, signals); }
     let result;
-    try { result = native.call(this, planned.list); } catch (error) { fail(error); stats.native += 1; return native.call(this, signals); }
+    try { result = native.call(self, planned.list); } catch (error) { fail(error); stats.native += 1; return native.call(self, signals); }
     if (planned.used.length > 0) { try { registry.register(result, planned.used); } catch (error) { fail(error); } }
     stats.relayed += 1;
+    return result;
+  }
+
+  function any(signals) {
+    stats.calls += 1;
+    const result = relayedAny(this, signals);
+    if (state.unpin) {
+      try { unpin(signals, result); }
+      catch (error) {
+        stats.unpinErrors += 1;
+        stats.lastUnpinError = String((error && error.stack) || error).slice(0, 400);
+        if (stats.unpinErrors >= MAX_ERRORS) state.unpin = false;
+      }
+    }
     return result;
   }
 
