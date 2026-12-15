@@ -101,7 +101,7 @@ function createSettingsReader({ file = FILE, now = Date.now, read = path => fs.r
 }
 
 function createRealHeadroomGate(original, { available, now = Date.now,
-  settings = createSettingsReader(), recentMs = RECENT_MS, meminfoTtlMs = MEMINFO_TTL_MS } = {}) {
+  settings = createSettingsReader(), recentMs = RECENT_MS, meminfoTtlMs = MEMINFO_TTL_MS, remoteAdmit = true } = {}) {
   if (typeof original !== 'function') throw new TypeError('original must be a function');
   if (original.__vfRealHeadroomVersion === VERSION) return original;
   if (original.__vfRealHeadroomVersion && typeof original.original === 'function') original = original.original;
@@ -235,6 +235,7 @@ function createRealHeadroomGate(original, { available, now = Date.now,
   wrapped.original = original;
   wrapped.setDecide = fn => { if (typeof fn !== 'function') throw new TypeError('fn must be a function'); activeDecide = fn; return true; };
   wrapped.rollback = () => { activeDecide = decide; return true; };
+  wrapped.getDecide = () => activeDecide;
   // Inner wrappers (render fairness) keep their own observers reachable.
   for (const name of ['getStats', 'snapshot']) {
     if (typeof original[name] === 'function') wrapped[name] = (...a) => original[name](...a);
@@ -251,6 +252,14 @@ function createRealHeadroomGate(original, { available, now = Date.now,
       settings: current,
     };
   };
+  // remote-admit-v1 (2026-12-15): animation renders the gate refuses for RAM pass while the Home PC has a free
+  // animation slot (remote-admit.cjs). Loaded here so it is there after every API start: it was a hot-only fix of
+  // 11.12. and was lost with the restart of 12.12. The gate works without it. Off: VF_REMOTE_ADMIT=0, the knob
+  // vf-remote-admit.json {"enabled": false}, or rollback().
+  if (remoteAdmit !== false && process.env.VF_REMOTE_ADMIT !== '0') {
+    try { require('./remote-admit.cjs').attach(wrapped, { baseDecide: decide, available: readAvailable, now }); }
+    catch { /* module missing or failed: plain gate */ }
+  }
   return wrapped;
 }
 

@@ -42,6 +42,11 @@ if bad: W.append("fehlgeschlagene Videos: %s" % bad[:5])
 if mem < 8: W.append("wenig RAM frei: %.0f GB" % mem)
 if jobs.get("running", 0) < 9 and jobs.get("queued", 0) > 0: W.append("nur %d Videos laufen" % jobs.get("running", 0))
 if not sh("systemctl is-active vf-llm-router").startswith("active"): W.append("LLM-Router laeuft nicht")
+# 15.12.2026 (owner: fixes must survive restarts): any fix missing in the running API, its bundle or on disk
+try:
+    fx = sh("python3 /opt/aufsetzen/claude-watch/fixes-check.py", 150)
+    if fx.startswith("FIX FEHLT") or fx.startswith("FIX-PRUEFUNG"): W.append(fx[:340])
+except Exception as e: W.append("Fix-Pruefung abgebrochen: %s" % type(e).__name__)
 for w in W: print("ACHTUNG", w)
 if not W: print("ALLES OK")
 open("/var/log/vf-night15.log", "a").write(json.dumps({"t": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "seg": seg, "health": hf, "lanes": L, "mem": round(mem, 1), "warn": W}) + "\n")

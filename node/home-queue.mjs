@@ -4,6 +4,7 @@ import homeRam from './home-ram-estimate.cjs';
 import homePoolClaim from './home-pool-claim.cjs';
 import homeDispatch from './home-dispatch-limit.cjs';
 import homeFastDrain from './home-queue-fast-drain.cjs';
+import homeImageShare from './home-image-share.cjs';
 import schedulerStatsCache from './scheduler-stats-cache.cjs';
 
 export function withoutHomeFfmpegLane(getContext,runContext,fn){
@@ -167,9 +168,10 @@ export function installHomeAdmission({scheduler,getState,getContext,claim,getAdm
     return homeDispatch.dispatchCapacity(health,homeDispatch.readLimit());
   };
   // FFlow-routed claims run ahead of the pool's ready workers (home-pool-claim.cjs).
+  const poolCanClaim=homePoolClaim.limitCompositions(homePoolClaim.poolScopesOnly(homePoolClaim.makeCanClaim({getCapacity:requestedCapacity,
+      ...(getPoolState?{readPool:()=>{try{return getPoolState();}catch{return null;}}}:{})})));
   const queue=createHomeQueue({getState,getCapacity:requestedCapacity,
-    canClaim:homePoolClaim.limitCompositions(homePoolClaim.poolScopesOnly(homePoolClaim.makeCanClaim({getCapacity:requestedCapacity,
-      ...(getPoolState?{readPool:()=>{try{return getPoolState();}catch{return null;}}}:{})}))),
+    canClaim:poolCanClaim,
     memoryGate:homeRam.wrapHomeGate(request=>scheduler.getMemoryGate()(request)),isAborted:id=>scheduler.isJobAborted(id),
     claim:(w,scope)=>{
       const resolve=w.resolve;
@@ -297,6 +299,13 @@ export function installHomeAdmission({scheduler,getState,getContext,claim,getAdm
     const statsTimer=setTimeout(()=>{try{if(!globalThis.__vfStatsCache)schedulerStatsCache.install(scheduler);}
       catch(e){console.warn('[vf-custom] scheduler stats cache unavailable',e?.message||e);}},60000);
     statsTimer.unref?.();
+  }
+  // vf-custom:home-image-share-v1 (2026-12-15): the steps of picture segments get the first free Home slots up to a
+  // small share (knob vf-home-image-share.json), so a leading video with more trims than Home has slots cannot hold
+  // every picture segment of the other videos for hours. Off: VF_HOME_IMAGE_SHARE=0 or knob {"slots": 0}.
+  if(process.env.VF_HOME_IMAGE_SHARE!=='0'){
+    try{homeImageShare.attach(queue,queue.blackAdmission,{isAborted:w=>scheduler.isJobAborted(w.jobId),canClaim:poolCanClaim});}
+    catch(e){console.warn('[pc-home-queue] image share unavailable',e?.message||e);}
   }
   globalThis.__vfHomeQueue=queue;
   globalThis.__vfHomeContext=getContext;
