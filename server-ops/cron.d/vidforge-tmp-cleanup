@@ -1,0 +1,12 @@
+# 2026-10-02: VidForge raeumt analyze-* selbst weg (finally rmSync); liegen bleiben nur Reste
+# abgebrochener Analysen (Container-Neustart, volle Platte). Ohne Bereinigung ~30 GB/h Zuwachs.
+# 2026-11-18: 120 -> 1560 min. Bei langen Queue-Wartezeiten (> 2 h zwischen Schnitt und Bewertung) loeschte die 2-h-Regel
+# LAUFENDE Kandidaten-Analysen ("frame extraction failed ... No such file", ~100/min) -> b_roll_video kam ab 18.11. ~10:00Z kaum
+# noch durch. Die App raeumt vidforge-video-search selbst nach 24 h (VIDFORGE_TMP_SWEEP_HOURS); dieser Eintrag ist nur Rueckfall.
+*/30 * * * * root find /var/lib/docker/volumes/aufsetzen-apps_vidforge-data/_data/tmp/vidforge-video-search -mindepth 1 -maxdepth 1 -type d -name "analyze-*" -mmin +1560 -exec rm -rf {} + 2>/dev/null
+17 * * * * root find /var/lib/docker/volumes/aufsetzen-apps_vidforge-data/_data/tmp -type f -mmin +2880 -delete 2>/dev/null; find /var/lib/docker/volumes/aufsetzen-apps_vidforge-data/_data/tmp -mindepth 1 -type d -empty -mmin +2880 -delete 2>/dev/null
+# FFlow never deletes job inputs (135 GB of orphans found 2026-10-03). 2026-11-13: 13 h -> 48 h. Videos that run longer than 13 h
+# (2-3 h sleep videos) upload voiceover and segment inputs early and need them again at chunk composition; with 13 h every
+# chunk failed 1-2 times with CompositionSourceError (fe16ab31: 203 of 228 chunks) before a re-upload. Backup: /opt/aufsetzen/claude-watch/.
+# 2026-11-13: age limit follows the oldest video in flight (13-48 h), see /opt/aufsetzen/claude-watch/vf-inputs-retention.py
+*/30 * * * * root /usr/bin/python3 /opt/aufsetzen/claude-watch/vf-inputs-retention.py >> /var/log/vf-inputs-retention.log 2>&1

@@ -1,0 +1,4 @@
+# vf-siglip-guard (24.11.2026): raises the SigLIP candidate cap when Home SigLIP stands still while work waits; log /var/log/vf-siglip-guard.log
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+*/2 * * * * root /usr/bin/flock -n /run/vf-siglip-guard.lock /usr/bin/python3 /opt/aufsetzen/claude-watch/sc/vf-siglip-guard.py >/dev/null 2>&1

@@ -1,0 +1,2 @@
+# Owner 2026-12-02 ~21:00Z: "wenn was failt wieder einreihen" - failed videos get the app retry (max 3x per video, >= 10 min after the failure). Off: touch /opt/aufsetzen/claude-watch/vf-auto-retry.off
+3,13,23,33,43,53 * * * * root /usr/bin/flock -n /run/vf-auto-retry.lock /usr/bin/python3 /opt/aufsetzen/claude-watch/vf-auto-retry.py >/dev/null 2>&1

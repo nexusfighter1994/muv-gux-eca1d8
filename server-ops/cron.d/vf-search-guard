@@ -1,0 +1,2 @@
+# Owner 2026-11-30: "Beobachte dann das unser search wieder halbwegs funktioniert nicht das nochmal so ein riesen ausfall ist." Off: touch /opt/aufsetzen/claude-watch/vf-search-guard.off
+*/2 * * * * root /usr/bin/flock -n /run/vf-search-guard.lock /usr/bin/python3 /opt/aufsetzen/claude-watch/vf-search-guard.py >> /var/log/vf-search-guard.err 2>&1

@@ -1,0 +1,4 @@
+# vf-recent-guard (29.11.2026): sets the RAM-gate window recentMs back to 60000 when MemAvailable < 9000 MB twice in a row or after a kernel OOM; log /var/log/vf-recent-guard.log
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+* * * * * root /usr/bin/flock -n /run/vf-recent-guard.lock /usr/bin/python3 /opt/aufsetzen/claude-watch/vf-recent-guard.py >/dev/null 2>&1

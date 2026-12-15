@@ -1,0 +1,10 @@
+# Home SigLIP service (service.py), versions that run in production (Windows, NVIDIA GPU, CUDA 12.1 build of torch).
+# torch: pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cu121
+torch==2.5.1
+transformers==5.16.1
+huggingface_hub==1.33.0
+safetensors==0.8.0
+tokenizers==0.23.2
+sentencepiece==0.2.2
+numpy==2.4.6
+pillow==11.3.0

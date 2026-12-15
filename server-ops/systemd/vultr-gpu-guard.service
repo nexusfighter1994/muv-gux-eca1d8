@@ -1,0 +1,15 @@
+[Unit]
+Description=Vultr GPU pod cost guard, account 2 (deletes its A16 instance at <= 3 USD credit; owner 13.12.2026)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/root/vultr-gpu/state2.json
+
+[Service]
+WorkingDirectory=/opt/aufsetzen/claude-watch/vultr
+Environment=VULTR_STATE=/root/vultr-gpu/state2.json VULTR_LOG=/var/log/vultr-gpu-guard2.log VULTR_CREDIT=/root/vultr-gpu/credit2.json
+ExecStart=/bin/sh -c "exec /usr/bin/python3 /opt/aufsetzen/claude-watch/vultr/vultr_gpu_guard.py < /root/vultr-gpu/account2.key"
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

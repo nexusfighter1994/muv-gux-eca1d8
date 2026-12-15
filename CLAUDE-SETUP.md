@@ -104,7 +104,7 @@ docstring and the module header before running it; most take effect at the next 
 
 ## 5. Optional Home PC
 
-Not in this repository: the vendor's Home SigLIP service and the vendor OCR engine code. The
+Not in this repository: the vendor OCR engine code and the SigLIP model weights. The
 OCR worker needs the engine's `app/` folder from **your own image**:
 `docker cp <container>:/app/engines/siglip/app home-ocr-worker/native/app`.
 
@@ -118,6 +118,7 @@ OCR worker needs the engine's `app/` folder from **your own image**:
 | Main launcher: starts/restarts the FFmpeg worker (port 18191) and the SigLIP service (18194), keeps the main tunnel (18191/18194) | `home-boost/start-home-boost.ps1` with `home-boost/ffmpeg/start.ps1` and `home-boost/siglip/start.ps1`. Put them in ONE folder next to `private/pc-boost-token.txt`; `ffmpeg/` also holds the files of `home-ffmpeg-worker/ffmpeg/`, `siglip/` your own SigLIP service and weights (not in this repo) | Task Scheduler at logon |
 | Control tunnel 18291 and bulk tunnels 18391/18491/18591 | `home-boost/control-tunnel.ps1`, `home-boost/bulk-tunnels.ps1` (started by the main launcher) | - |
 | Tunnel watchdog: restarts a tunnel script that died while its forward is missing | `home-boost/tunnel-watchdog.ps1` | Task Scheduler, every minute |
+| SigLIP ranking service (port 18194, FP32 on the GPU) | `home-boost/siglip/` (`service.py`, `pc_transfer_limits.py`; `home-boost/pc_transfer_runtime.py` + `pc_cpu_cap.py` one level up). Python venv `siglip/.venv` from `requirements.txt`. Model `google/siglip2-base-patch16-384` revision `f775b65a79762255128c981547af89addcfe0f88` into `siglip/model-hub/` (`huggingface-cli download google/siglip2-base-patch16-384 --revision f775b65a... --local-dir model-hub`); `start.ps1` refuses to start unless `model.safetensors` is exactly 1,501,968,264 bytes. `README.md` there describes the old bundle patch; today `node/home-siglip.mjs` does the server side | started by the main launcher |
 
 Tunnels (Home PC opens them with the SSH key):
 - TCP forwards: control/health ports (ours: 18191 ffmpeg worker, 18194 SigLIP, 18291 control)
@@ -198,6 +199,52 @@ All hotfixes from 2026-11-28 are modularized in `vf-custom` (stock VidForge stay
   ```
   *(Adjust `PRODUCER_HEADLESS_SHELL_PATH` to the Chromium headless shell binary inside your pinned base image.)*
 ---
+
+## 6b. Surplus LLM routing (what we use for every LLM and vision call)
+
+- **Keys and legs:** `node/surplus-model-keys.cjs` (installed by `surplus-model-keys-install.py` via `apply.py`) puts extra legs in
+  front of every chain that already has a Surplus leg. Each leg = one provider account and key file in `runtime/` (0600, uid
+  10001, never in git): Surplus accounts with different minimum discounts `surplus-third-key` (98 %), `surplus-ds1017-key`
+  (95 %, DeepSeek V4.1 Flash 1017 first), `surplus-fourth-key` (90 %), `surplus-fifth-key` (80 %), `surplus-sixth-key`,
+  `surplus-deepseek-key`; free/cheap OpenAI-compatible providers `runcrate-key`, `openference-key`, `freemodel-key`,
+  `llmtr-key`, `numes-key`, `tokenharbor-key`, `freepi-key`, `experiential-key`, `munito-key`, `zro-key`, `beatapi-key`,
+  `apinex-key`, `cheapllm-key`. Each leg has a knob `vf-<leg>.json` (`enabled`, `vision`, `text`, `retries`,
+  `maxConcurrent`); a missing key file = leg skipped. Create only the accounts you want; the minimum discount is set in
+  each Surplus account, not here.
+- **Live price router:** `llm-router/llm-router.py` as a host service (`llm-router/vf-llm-router.service`; copy the folder to
+  `/opt/aufsetzen/vf-custom/llm-router/`, `systemctl enable --now vf-llm-router`). Every 2 s it asks Surplus for the best
+  discount of each approved model with the never-served `/min100` prefix (free) and writes `runtime/vf-llm-router.json`;
+  `surplus-model-keys` reads that plan for the two vision scorer steps (`brollSegmentScorerFrames`, `imageScorerCliProxy`:
+  DeepSeek V4.1 Flash / GPT-6 Luna / Flash 1017 by price x quality) and sends text steps straight to the key that has a
+  seller. Plan older than 60 s = old fixed chain. Off: `runtime/vf-llm-router-config.json` `{"enabled": false}`. Model
+  list, costs and quality factors are in `DEFAULT` at the top of the script (measured on our production calls; re-measure
+  for yours). Tests `llm-router/test_llm_router.py`.
+- **Reports:** `llm-router/router-report.py <from min> <to min>` (before/after per model), `router-savings.py`,
+  `vf-round.py` (one compact status line set: segments/min, finished videos, savings, real billing from the Surplus
+  account, lanes, problems). Real cost: `GET https://api.surplusintelligence.ai/v1/buyer/me` with any buyer key.
+- **Proxy hold:** `llm-router/vf-proxy-guard.py` + `node/proxy-hold.cjs` pause new work for 1 h when the image-search proxy
+  pool falls to a threshold (only useful if you run proxies).
+
+## 6c. Server ops tools we run (cron + services, `server-ops/`)
+
+Copy `server-ops/*` to `/opt/aufsetzen/claude-watch/` (paths are hard-coded there and to the data volume
+`aufsetzen-apps_vidforge-data`; adjust if your compose project is named differently) and `server-ops/cron.d/*` to
+`/etc/cron.d/`. Every guard has an off file `<name>.off` next to it.
+
+| File | Schedule | What it does |
+|---|---|---|
+| `vf-auto-retention.py` (`server-cron/`) | every 15 min | Deletes finished outputs after the retention days |
+| `vf-auto-retry.py` | every 10 min | Re-queues failed videos, at most 3 times |
+| `vf-recent-guard.py` | every minute | Safety net for the short RAM-gate window of `vf-real-headroom.json` |
+| `vf-search-guard.py` + `search-flush.py`, `search-flush-restart.sh` | every 2 min | Watches the image search app: repairs a damaged DB, ends backlog spirals, restarts only the search app |
+| `vf-siglip-guard.py` | every 2 min | Keeps the Home SigLIP queue moving (candidate cap) |
+| `vf-inputs-retention.py` + `vidforge-tmp-cleanup` | every 30 min | Age limits for FFlow inputs and temp folders that follow the videos in flight |
+| `vf-api-priority.sh` / `vf-api-priority.py` | service (`systemd-run`) | Nice levels: API -20, Home CLIs -10, render/validate -5, safe-join encodes -15 |
+| `vf-keylog.sh` | service | Keeps the few container log lines that explain why a video stopped |
+| `vf-home-watchdog.py` (`update-tools/`) | every minute | Frees dead Home SSH forwards, memory guard (section 7) |
+| `vultr_gpu_guard.py` + `systemd/vultr-gpu-guard.service` | service | Cost guard for a rented GPU pod: deletes the instance at a credit floor (key via stdin from a root-only file). Only with a static pod |
+| `vf-epoll-trace.sh` | service, optional | Diagnostic for rare API aborts; not needed for production |
+| `night15.py` + `night15.js`, `heapgrow.py` + `apimon-install.js`, `vf-tunnels.sh [--fix]` | by hand | Night check, API memory monitor (install once per API start with a plain evaluate), end-to-end probe of all Home forwards |
 
 ## 7. Optional server cron: early cleanup
 

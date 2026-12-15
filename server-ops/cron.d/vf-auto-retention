@@ -1,0 +1,2 @@
+# Owner 2026-11-14: intermediates of finished videos 2 h after completion (only with a final MP4 > 50 MB). Off: touch /opt/aufsetzen/claude-watch/vf-auto-retention.off
+7,22,37,52 * * * * root /usr/bin/flock -n /run/vf-auto-retention.lock /usr/bin/python3 /opt/aufsetzen/claude-watch/vf-auto-retention.py >> /var/log/vf-auto-retention.log 2>&1
