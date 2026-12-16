@@ -101,7 +101,7 @@ test('renderer wrapper injects the search once and leaves an existing search alo
   assert.strictEqual(got[1].searchAndAnalyze, own);
   const offW = af.wrapRenderer(render, { ...n, knob: () => ({ enabled: false }) });
   await offW({ deps: {} });
-  assert.strictEqual(got[2].searchAndAnalyze, undefined);
+  assert.strictEqual(typeof got[2].searchAndAnalyze, 'function');   // still injected, passes straight through when off
 });
 
 test('lookup wrapper wraps only b_roll_video, updates the cache and is idempotent', async () => {
@@ -150,4 +150,16 @@ test('hourly buckets and knob defaults', () => {
     assert.strictEqual(hours[0].empty, 1);
     assert.deepStrictEqual(af.makeKnob('/nonexistent/vf-archive-fallback.json')(), { enabled: true });
   });
+});
+
+test('english-query deps reach the YouTube run, also with the archive switched off', async () => {
+  const seen = [];
+  const n = native(async (a) => { seen.push(a.deps); return { videoUrl: 'yt' }; }, { firstRunDeps: () => ({ ytQueryWriter: 'EN' }) });
+  await af.createSearch(n)({ deps: { k: 1 } });
+  assert.strictEqual(seen[0].ytQueryWriter, 'EN');
+  assert.strictEqual(seen[0].experimentalDestockd, false);
+  const off = native(async (a) => { seen.push(a.deps); return { videoUrl: 'yt' }; }, { firstRunDeps: () => ({ ytQueryWriter: 'EN' }), knob: () => ({ enabled: false }) });
+  await af.createSearch(off)({ deps: { k: 1 } });
+  assert.strictEqual(seen[1].ytQueryWriter, 'EN');
+  assert.strictEqual(seen[1].experimentalDestockd, undefined);
 });

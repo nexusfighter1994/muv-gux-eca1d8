@@ -10,7 +10,8 @@ after NoVideoFoundError the bundle's own Destockd archive round (YouTube stubbed
 """
 import re
 
-MARKER = '/* vf-custom:archive-fallback-v1 */'
+MARKER_V1 = '/* vf-custom:archive-fallback-v1 */'
+MARKER = '/* vf-custom:archive-fallback-v2 */'   # v2 (16.12. ~20Z): also hands over the query writers for english-query-v1
 
 
 def _one(pattern, text, what):
@@ -37,16 +38,23 @@ def names(text):
     for key in ('a.experimentalDestockd??', 'a.searchYoutube||', 'a.ytQueryFallback||', 'a.chunkSearchTerms?.footageQueries'):
         if key not in text:
             raise RuntimeError('archive fallback: search deps key missing: ' + key)
-    return {'lookup': lookup, 'cache': cache, 'search': search, 'error': error}
+    writers = re.findall(r'[,;{]j=a\.ytQueryWriter\|\|([\w$]+),W=a\.ytQueryFallback\|\|([\w$]+)[,;]', text)
+    if len(set(writers)) != 1:
+        raise RuntimeError(f'archive fallback fingerprint missing or ambiguous ({len(set(writers))}): query writers')
+    writer, fallback = writers[0]
+    return {'lookup': lookup, 'cache': cache, 'search': search, 'error': error, 'writer': writer, 'fallback': fallback}
 
 
 def hook(n):
     return (f'{MARKER};(()=>{{try{{{n["lookup"]}=__vfCustom.wrapArchiveFallback({n["lookup"]},{{'
-            f'cache:()=>{n["cache"]},search:(...a)=>{n["search"]}(...a),noVideo:()=>{n["error"]}}});'
+            f'cache:()=>{n["cache"]},search:(...a)=>{n["search"]}(...a),noVideo:()=>{n["error"]},'
+            f'writer:(...a)=>{n["writer"]}(...a),fallbackWriter:(...a)=>{n["fallback"]}(...a)}});'
             '__vfCustom.report("archiveFallback",true)}catch(e){__vfCustom.report("archiveFallback",false,String(e))}})();')
 
 
 def patch_node(text):
+    if MARKER_V1 in text and MARKER not in text:   # upgrade: drop the v1 hook line, the v2 line replaces it
+        text = '\n'.join(l for l in text.split('\n') if not l.startswith(MARKER_V1))
     if MARKER in text:
         if text.count(MARKER) != 1:
             raise RuntimeError('archive fallback hook duplicated')

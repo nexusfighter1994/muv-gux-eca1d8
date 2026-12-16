@@ -21,6 +21,7 @@
 // Stats: globalThis.__vfArchiveFallback.stats and /data/runtime/vf-archive-fallback-stats.json (hourly buckets, written
 // at most once a minute) so the 2-hour round can see whether the archive ever finds something.
 const fs = require('node:fs');
+const englishQuery = require('./english-query.cjs');   // english-query-v1: deps for the YouTube run (owner 16.12.: "1")
 
 const VERSION = 'archive-fallback-v1';
 const TYPE = 'b_roll_video';
@@ -101,10 +102,12 @@ function createSearch(native) {
     const a = args && typeof args === 'object' ? args : {};
     const deps = a.deps && typeof a.deps === 'object' ? a.deps : {};
     stats.searches = (stats.searches || 0) + 1;
-    if (a.candidateMode || !knob().enabled) return search(a);
+    if (a.candidateMode) return search(a);
+    const extra = typeof native.firstRunDeps === 'function' ? native.firstRunDeps(a, deps) || {} : {};
+    if (!knob().enabled) return search(Object.keys(extra).length ? { ...a, deps: { ...deps, ...extra } } : a);
     let first;
     try {
-      return await search({ ...a, deps: { ...deps, experimentalDestockd: false } });
+      return await search({ ...a, deps: { ...deps, experimentalDestockd: false, ...extra } });
     } catch (err) {
       first = err;
     }
@@ -152,7 +155,7 @@ function wrapRenderer(render, native) {
     const a = args && typeof args === 'object' ? args : {};
     const deps = a.deps && typeof a.deps === 'object' ? a.deps : {};
     native.stats.calls = (native.stats.calls || 0) + 1;
-    if (deps.searchAndAnalyze || !native.knob().enabled) return render.call(this, args);
+    if (deps.searchAndAnalyze) return render.call(this, args);   // archive off: the search passes straight through
     return render.call(this, { ...a, deps: { ...deps, searchAndAnalyze: archiveSearch } });
   };
   Object.defineProperty(wrapped, MARK, { value: VERSION });
@@ -184,9 +187,10 @@ function shared(g = globalThis) {
   return state;
 }
 
-function nativeFrom({ search, noVideo, cache, knob, log } = {}, g = globalThis) {
+function nativeFrom({ search, noVideo, cache, knob, log, writer, fallbackWriter } = {}, g = globalThis) {
   const state = shared(g);
   return {
+    firstRunDeps: typeof writer === 'function' ? englishQuery.fromNative({ writer, fallbackWriter }, g) : null,
     search,
     noVideo: typeof noVideo === 'function' ? noVideo : () => null,
     cache,
@@ -199,14 +203,14 @@ function nativeFrom({ search, noVideo, cache, knob, log } = {}, g = globalThis) 
 
 // Live install without restart: cache = the renderer map, search = the bundle search, NoVideo = its error class.
 // rewrap: replace an older wrapper (keeps the shared counters) after a module update.
-function hotInstall(cache, search, NoVideo, { rewrap = false } = {}) {
+function hotInstall(cache, search, NoVideo, { rewrap = false, writer = null, fallbackWriter = null } = {}) {
   if (!cache || typeof cache.get !== 'function') return 'no renderer cache';
   const current = cache.get(TYPE);
   if (typeof current !== 'function') return 'b_roll_video renderer not resolved yet';
   if (current[MARK] && !rewrap) return 'already wrapped';
   const base = current[MARK] ? current.__vfOriginal : current;
   if (typeof base !== 'function') return 'original renderer missing';
-  cache.set(TYPE, wrapRenderer(base, nativeFrom({ search, noVideo: () => NoVideo, cache: () => cache })));
+  cache.set(TYPE, wrapRenderer(base, nativeFrom({ search, noVideo: () => NoVideo, cache: () => cache, writer, fallbackWriter })));
   return current[MARK] ? 'rewrapped' : 'wrapped';
 }
 

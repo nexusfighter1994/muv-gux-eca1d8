@@ -74,7 +74,11 @@ INFO = re.compile(r"(?:^|[\s:-])(INFO|DEBUG)(?=[\s:]|$)")
 BAD = re.compile(r"(?i)\b(failed|error|blocked|timed out|unavailable)\b")
 HOST = re.compile(r"^https?://([^/]+)")
 LST = "/root/mc/fallback-log-state.json"
-AST = "/var/lib/docker/volumes/aufsetzen-apps_vidforge-data/_data/runtime/vf-archive-fallback-stats.json"   # archive-fallback-v1 counters (hourly)
+# warnings that are no fallback signal: the archive fallback's own archive-only search run ends its stubbed YouTube
+# rounds with this warning (16.12., archive-fallback-v1); real zero-candidate cases are counted from the event log.
+IGNORE = ("b-roll video round ended with zero candidates analyzed",)
+AST = "/var/lib/docker/volumes/aufsetzen-apps_vidforge-data/_data/runtime/vf-archive-fallback-stats.json"
+EQS = AST.replace("vf-archive-fallback-stats", "vf-english-query-stats")   # english-query-v1 counters (hourly)   # archive-fallback-v1 counters (hourly)
 
 def load(p, d=None):
     try: return json.load(open(p))
@@ -128,6 +132,7 @@ def log_spikes(L, save):
     out = []
     if bmins >= 45:                                 # one earlier round (~1 h of log) is enough to see a 3x jump
         for k, n in L["win"].items():
+            if any(x in k for x in IGNORE): continue
             exp = agg.get(k, 0) * L["mins"] / bmins
             if n >= 30 and n >= 3 * max(exp, 1.0): out.append((n / max(exp, 1.0), k, n, exp))
     if save:
@@ -175,6 +180,12 @@ def run(db, now, mins, verbose=False, save=False):
         spikes, agg, bmins = log_spikes(L, save)
         lt = " | Log %.0f min: warn %d, error %d%s" % (L["mins"], L["lv"]["warn"], L["lv"]["error"], "" if bmins >= 45 else " (Vergleich ab naechster Runde)")
         for _, k, n, exp in spikes[:2]: bad.append("Log '%s' %d (sonst %.0f)" % (k[:90], n, exp))
+    eqd = load(EQS)
+    if eqd:
+        h0 = time.strftime("%Y-%m-%dT%H", time.gmtime(now - mins * 60)); eqc = collections.Counter()
+        for h, bk in (eqd.get("hours") or {}).items():
+            if h >= h0: eqc.update({k: v for k, v in bk.items() if isinstance(v, int)})
+        lt += " | Englisch ergaenzt: %d von %d" % (eqc["added"], eqc["checked"])
     ar = archive(now, mins)
     if ar is not None:
         lt += " | Archiv: %d versucht, %d gefunden%s" % (ar["tried"], ar["found"], ", %d Fehler" % ar["errors"] if ar["errors"] else "")

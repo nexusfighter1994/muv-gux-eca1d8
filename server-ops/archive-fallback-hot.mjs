@@ -5,7 +5,8 @@
 // (override with VF_AF_CACHE / VF_AF_SEARCH / VF_AF_ERROR after an update).
 // Usage inside the container: node archive-fallback-hot.mjs <inspector port> read|apply
 const port = Number(process.argv[2] || 9229), mode = process.argv[3] || 'read';
-const NAMES = { cache: process.env.VF_AF_CACHE || 'hht', search: process.env.VF_AF_SEARCH || 'EU', noVideo: process.env.VF_AF_ERROR || 'lS' };
+const NAMES = { cache: process.env.VF_AF_CACHE || 'hht', search: process.env.VF_AF_SEARCH || 'EU', noVideo: process.env.VF_AF_ERROR || 'lS',
+  writer: process.env.VF_AF_WRITER || 'NWn', fallbackWriter: process.env.VF_AF_FALLBACK_WRITER || 'MWn' };   // english-query-v1 needs the writers
 const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
 const ws = new WebSocket(list[0].webSocketDebuggerUrl);
 await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('ws')); });
@@ -14,8 +15,10 @@ ws.onmessage = ev => { const m = JSON.parse(ev.data); const w = waiting.get(m.id
 const send = (method, params) => new Promise((res, rej) => { const id = ++seq; waiting.set(id, { res, rej }); ws.send(JSON.stringify({ id, method, params })); });
 const timer = setTimeout(() => { console.log('timeout'); process.exit(2); }, 90000); const G = 'vf-archive-fallback';
 const READ = "function(){ const f = this.get('b_roll_video'); const s = globalThis.__vfArchiveFallback && globalThis.__vfArchiveFallback.stats; "
+  + "const q = globalThis.__vfEnglishQuery && globalThis.__vfEnglishQuery.stats; "
   + "const o = s ? Object.fromEntries(Object.entries(s).filter(([k]) => k !== 'hours')) : null; "
-  + "return JSON.stringify({ renderers: this.size, broll: typeof f, wrapped: !!(f && f.__vfArchiveFallback), stats: o }); }";
+  + "const qe = q ? Object.fromEntries(Object.entries(q).filter(([k]) => k !== 'hours')) : null; "
+  + "return JSON.stringify({ renderers: this.size, broll: typeof f, wrapped: !!(f && f.__vfArchiveFallback), stats: o, english: qe }); }";
 try {
   if (mode === 'apply') {
     const r = await send('Runtime.evaluate', { returnByValue: true, expression:
@@ -36,15 +39,18 @@ try {
       const hit = (sv.result || []).find(v => v.name === name);
       if (hit && hit.value && !found[key]) found[key] = hit.value;
     }
-    if (found.cache && found.search) break;
+    if (found.cache && found.search && found.writer && found.fallbackWriter) break;
   }
   if (!found.cache || !found.cache.objectId) throw new Error('renderer map ' + NAMES.cache + ' not found');
   if (!found.search || found.search.type !== 'function') throw new Error('search ' + NAMES.search + ' not found');
   console.log('found:', Object.entries(found).map(([k, v]) => k + '=' + (v.className || v.type) + (v.description ? '(' + String(v.description).slice(0, 30) + ')' : '')).join(' '));
   if (mode === 'apply') {
-    const args = [{ objectId: found.search.objectId }, found.noVideo && found.noVideo.objectId ? { objectId: found.noVideo.objectId } : { value: null }];
+    const ref = (x) => (x && x.objectId ? { objectId: x.objectId } : { value: null });
+    const args = [ref(found.search), ref(found.noVideo), ref(found.writer), ref(found.fallbackWriter)];
     const r = await send('Runtime.callFunctionOn', { objectId: found.cache.objectId, returnByValue: true, arguments: args,
-      functionDeclaration: "function(search, NoVideo){ const m = globalThis.__vfArchiveFallbackModule; if (!m) return 'module not loaded'; return m.hotInstall(this, (...a) => search(...a), NoVideo, { rewrap: " + (process.env.VF_AF_REWRAP === '1') + " }); }" });
+      functionDeclaration: "function(search, NoVideo, writer, fallbackWriter){ const m = globalThis.__vfArchiveFallbackModule; if (!m) return 'module not loaded'; "
+      + "return m.hotInstall(this, (...a) => search(...a), NoVideo, { rewrap: " + (process.env.VF_AF_REWRAP === '1') + ", "
+      + "writer: typeof writer === 'function' ? (...a) => writer(...a) : null, fallbackWriter: typeof fallbackWriter === 'function' ? (...a) => fallbackWriter(...a) : null }); }" });
     console.log('install:', r.result.value ?? JSON.stringify(r.exceptionDetails && r.exceptionDetails.exception && r.exceptionDetails.exception.description));
   }
   const r = await send('Runtime.callFunctionOn', { objectId: found.cache.objectId, functionDeclaration: READ, returnByValue: true });
