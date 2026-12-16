@@ -64,6 +64,11 @@ if (process.env.VIDFORGE_CHUNK_RENDER_TIMEOUT_MS == null || String(process.env.V
 if (process.env.VIDFORGE_IMAGE_SEARCH_DEADLINE_MS == null || String(process.env.VIDFORGE_IMAGE_SEARCH_DEADLINE_MS).trim() === '') {
   process.env.VIDFORGE_IMAGE_SEARCH_DEADLINE_MS = String(60 * 60e3);
 }
+// clipvault-search-hold-v1 (2026-12-16): switch off the bundle's ClipVault search pause (threshold 0) unless the
+// environment sets it; the pause refused every footage search for up to 35 min while ClipVault was only slow and
+// sent whole videos' b-roll to pictures. See clipvault-search-hold.cjs.
+try { process.getBuiltinModule('module').createRequire(import.meta.url)('./clipvault-search-hold.cjs').apply(process.env); }
+catch (error) { console.warn('[vf-custom] clipvault-search-hold not applied: ' + (error && error.message)); }
 import jobPriority from './job-priority.cjs';
 import fflowResubmit from './fflow-resubmit.cjs';
 import fflowSubmitDeadline from './fflow-submit-deadline.cjs';
