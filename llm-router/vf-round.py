@@ -102,6 +102,11 @@ if ch: print("GEAENDERT " + " ".join(sorted(set(ch.split()))[:12]))
 if n30 / 30 < 10:                                  # slow: show where the work queues up ("18/18 q586" = full, 586 waiting)
     lanes = sh("cd /opt/aufsetzen/claude-watch && ./vf-night.sh | sed -n 3p", 60)
     if lanes: print("SPUREN " + lanes.replace("lanes: ", "")[:190])
+# 5 fallbacks + API log warnings since the last round vs before (owner 16.12.2026: "Check auch immer die logs ob was extrem oft fallbackt und so")
+try:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import fallback_check
+    _fl, _fp = fallback_check.run(db, now, mins, save=len(sys.argv) < 2); print(_fl); prob += _fp
+except Exception as _e: print("FALLBACKS nicht lesbar: %s" % type(_e).__name__)
 print("PROBLEM " + " ; ".join(prob) if prob else "PROBLEME keine")
 if len(sys.argv) < 2:
     rs.pop("byAsk", None); rs["bad"] = bad
