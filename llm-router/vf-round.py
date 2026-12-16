@@ -26,19 +26,37 @@ w30 = min(30, mins); n30 = sum(ep(c) >= now - w30 * 60 for _, c in rows) * 30 / 
 jobs = db.execute("select id, status, updated_at from queue_jobs where status in ('completed','failed') and updated_at >= ? order by updated_at", (iso(since),)).fetchall()
 done = [j[:8] + " " + hm(u) for j, s, u in jobs if s == "completed"]; failed = [j[:8] + " " + hm(u) for j, s, u in jobs if s == "failed"]
 run = [r[0] for r in db.execute("select id from queue_jobs where status='running'")]
-opened, last = collections.Counter(), collections.defaultdict(str); started = {}
+opened, last = collections.Counter(), collections.defaultdict(str); started = {}; openj = collections.Counter()
 for cid, t, s, c, a in db.execute("select chunk_id, type, status, completed_at, started_at from segments where rowid > ?", (top("segments") - 60000,)):
     j = cid[:36]
     if j not in run: continue
-    if s != "succeeded": opened[t] += 1; started.setdefault(j, a or "")
+    if s != "succeeded": opened[t] += 1; openj[j] += 1; started.setdefault(j, a or "")
     elif (c or "") > last[j]: last[j] = c
 print("SEGMENTE %.1f/min (letzte 30 min %.1f, letzte 10 min %.1f) | B-Roll %d, Animationen %d, Rest %d | offen: B-Roll %d, Animationen %d" % (len(rows) / mins, n30 / 30, n10, kinds["b_roll_video"] + kinds["b_roll_image"], kinds["custom_animation"],
       len(rows) - kinds["b_roll_video"] - kinds["b_roll_image"] - kinds["custom_animation"], opened["b_roll_video"] + opened["b_roll_image"], opened["custom_animation"]))
 print("FERTIG %s | laufend %d, wartend %d" % (", ".join(x + "Z" for x in done) or "keins", len(run), db.execute("select count(*) from queue_jobs where status='queued'").fetchone()[0]))
 if n30 / 30 < 5 and n10 < 5: prob.append("Durchsatz unter 5/min")
 if failed: prob.append("fehlgeschlagen: " + ", ".join(failed))
-for j in started:
-    if last[j] and now - ep(last[j]) > 7200: prob.append("%s ohne fertiges Segment seit %s" % (j[:8], hm(last[j])))
+# Owner 16.12.2026 ("Ja mach das immer von selbst wenn dir sowas auffaellt"): a running video with open segments and no
+# finished segment for over 2 h waits behind the videos closest to the end -> pin it (runtime/vf-job-pin.json, job-pin-v1:
+# first in its phase). Pins of finished videos go away. At most 4 pins. Still stalled 2 h after its pin = PROBLEM.
+# Only a real round (no argument) writes the file; "vf-round.py <min>" just shows what it would do.
+stall = sorted((last[j], j) for j in started if last[j] and now - ep(last[j]) > 7200 and openj[j] > 0)
+PIN = RT + "/vf-job-pin.json"; pinf = load(PIN, {}) or {}; pins = [p for p in pinf.get("jobs", []) if isinstance(p, str)]
+pat = dict(pinf.get("_pinnedAt") or {})
+gone = {r[0] for r in db.execute("select id from queue_jobs where status in ('completed','failed','cancelled') and id in (%s)" % ",".join("?" * len(pins)), pins)} if pins else set()
+keep = [p for p in pins if p not in gone]; added = []
+for l, j in stall:
+    if j in keep:
+        if now - ep(pat.setdefault(j, iso(now))) > 7200: prob.append("%s trotz Vorziehen ohne fertiges Segment seit %s" % (j[:8], hm(l)))
+    elif len(keep) < 4: keep.append(j); pat[j] = iso(now); added.append("%s (seit %s ohne Segment)" % (j[:8], hm(l)))
+    else: prob.append("%s ohne fertiges Segment seit %s (schon 4 Videos vorgezogen)" % (j[:8], hm(l)))
+removed = [p[:8] for p in pins if p not in keep]; pat = {k: v for k, v in pat.items() if k in keep}
+if added or removed:
+    print("VORGEZOGEN " + (", ".join(added) or "-") + (" | fertig, Pin entfernt: " + ", ".join(removed) if removed else ""))
+if len(sys.argv) < 2 and (added or removed or pat != (pinf.get("_pinnedAt") or {})):
+    pinf["jobs"] = keep; pinf["_pinnedAt"] = pat; tmp = PIN + ".tmp"
+    json.dump(pinf, open(tmp, "w")); os.chown(tmp, 10001, 10001); os.chmod(tmp, 0o644); os.replace(tmp, PIN)
 
 # 2 health
 hc = sh("docker inspect -f '{{.State.Health.Status}}' " + C); t = sh("curl -s -m 15 -o /dev/null -w '%{http_code} %{time_total}' http://127.0.0.1:1006/api/health", 20).split()
