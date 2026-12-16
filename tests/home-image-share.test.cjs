@@ -198,3 +198,21 @@ test('random lanes: never above capacity, never more than the share ahead of the
     assert.strictEqual(api.stats.errors, 0);
   }
 });
+
+test('picture scopes parked in server recovery do not count toward the share', async () => {
+  const items = new Map(); let t = 0;
+  const w = world({ cap: 6 });
+  const api = S.attach(w.queue, w.admission, w.options({ parked: S.createParkedReader(() => items, () => t) }));
+  for (const n of ['p1', 'p2']) { const scope = { jobId: 'late', nonce: n, kind: 'video-trim', opKey: 'b_roll_image' }; w.scopes.set(n, scope); items.set('r' + n, { scope, controller: new AbortController() }); }
+  const cam = w.add('late', '4|19|z', 'b_roll_image', 'video-normalize-candidate');
+  const cam2 = w.add('late', '4|19|z', 'b_roll_image', 'video-normalize-candidate');
+  for (let i = 0; i < 9; i++) w.add('leader', '4|09|a', 'b_roll_video');
+  await w.queue.drain();
+  assert.ok(!w.state.waiters.includes(cam) && !w.state.waiters.includes(cam2), 'two parked scopes do not fill the share of 2');
+  assert.strictEqual(api.imageCount(), 2);
+  // an aborted recovery item does not hide its scope; the reading is cached for 250 ms
+  items.get('rp1').controller.abort(); t += 250;
+  assert.strictEqual(api.imageCount(), 3);
+  items.clear(); assert.strictEqual(api.imageCount(), 3, 'cached'); t += 250; assert.strictEqual(api.imageCount(), 4);
+  const broken = S.createParkedReader(() => { throw new Error('x'); }, () => 0); assert.strictEqual(broken().size, 0);
+});

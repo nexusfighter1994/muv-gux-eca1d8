@@ -16,12 +16,15 @@
 // v3: a picture segment needs two Home steps (camera move, then the credit render). The second step is a new
 // waiter, so with plain oldest-first it stood behind 700 older camera steps and no segment got finished
 // (v2, 21:08-21:14Z: 23 camera steps admitted, 0 second steps). A later step now goes before any camera step.
+// v4 (16.12. 02:30Z): a picture scope that Home gave back and that now waits for a server ffmpeg slot (parked in
+// server recovery, globalThis.__vfHomeRecoveryItems) does not use a Home worker; it no longer counts toward the
+// share. With the server lane at ~34 min wait, 4 of the 10 shared slots sat parked and 451 picture steps waited.
 // Knob /data/runtime/vf-home-image-share.json {"slots": 0-16} (default 6, 0 or {"enabled": false} = off), read
 // every 5 s. Counters: globalThis.__vfHomeImageShare.stats. Off at runtime: globalThis.__vfHomeImageShare.uninstall().
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 
-const VERSION = 'home-image-share-v3';
+const VERSION = 'home-image-share-v4';
 const KNOB = '/data/runtime/vf-home-image-share.json';
 const DEFAULT_SLOTS = 6;
 const MAX_SLOTS = 16;
@@ -49,8 +52,27 @@ function isImageStep(w) {
 
 // queue: the Home queue object (its drain is wrapped). admission: the queue's own scope map, capacity, lane state,
 // RAM gate and claim (queue.blackAdmission). canClaim: the queue's pool check for steps that need a pool worker.
+// Nonces of Home scopes parked in a server recovery permit (same reading as home-pool-claim.cjs), cached 250 ms.
+function createParkedReader(getItems = () => globalThis.__vfHomeRecoveryItems, now = Date.now) {
+  let cached = { at: -Infinity, nonces: new Set() };
+  return () => {
+    const t = now();
+    if (t - cached.at >= 250 || t < cached.at) {
+      const nonces = new Set();
+      try {
+        const items = getItems();
+        if (items instanceof Map) for (const item of items.values()) {
+          if (item && item.scope && item.scope.nonce && !(item.controller && item.controller.signal && item.controller.signal.aborted)) nonces.add(item.scope.nonce);
+        }
+      } catch { /* no recovery map: nothing parked */ }
+      cached = { at: t, nonces };
+    }
+    return cached.nonces;
+  };
+}
+
 function attach(queue, admission, { isAborted = () => false, canClaim = () => true, slots = createSlotsReader(),
-  newNonce = () => crypto.randomUUID(), now = Date.now, publishGlobal = true } = {}) {
+  newNonce = () => crypto.randomUUID(), now = Date.now, publishGlobal = true, parked = createParkedReader(undefined, now) } = {}) {
   const { scopes, capacity, getState, memoryGate, claim } = admission || {};
   for (const [name, fn] of Object.entries({ capacity, getState, memoryGate, claim, isAborted, canClaim, slots }))
     if (typeof fn !== 'function') throw new TypeError(`home-image-share: ${name} must be a function`);
@@ -63,7 +85,7 @@ function attach(queue, admission, { isAborted = () => false, canClaim = () => tr
     gateRefused: 0, errors: 0, lastAt: null, lastError: null };
   let running = false, active = true;
 
-  const imageCount = () => { let n = 0; for (const s of scopes.values()) if (IMAGE_TYPES.has(s.opKey)) n++; return n; };
+  const imageCount = () => { const away = parked(); let n = 0; for (const s of scopes.values()) if (IMAGE_TYPES.has(s.opKey) && !away.has(s.nonce)) n++; return n; };
   const usable = w => isImageStep(w) && !isAborted(w);
 
   // First a step that finishes a segment whose camera move is done (any step that is not the camera move), then the
@@ -128,4 +150,4 @@ function attach(queue, admission, { isAborted = () => false, canClaim = () => tr
   return api;
 }
 
-module.exports = { VERSION, KNOB, DEFAULT_SLOTS, MAX_SLOTS, IMAGE_TYPES, HOME_KINDS, createSlotsReader, isImageStep, attach };
+module.exports = { VERSION, KNOB, DEFAULT_SLOTS, MAX_SLOTS, IMAGE_TYPES, HOME_KINDS, createSlotsReader, createParkedReader, isImageStep, attach };
