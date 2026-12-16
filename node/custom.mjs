@@ -28,6 +28,7 @@ import hashBufferReuse from './hash-buffer-reuse.cjs';
 import renderMemoryFairness from './render-memory-fairness.cjs';
 import surplusModelKeys from './surplus-model-keys.cjs';
 import schedulerHotpath from './scheduler-hotpath.cjs';
+import archiveFallback from './archive-fallback.cjs';
 import stepsParseMemo from './steps-parse-memo.cjs';
 import drainThrottle from './drain-throttle.cjs';
 import keyRegionsFast from './key-regions-fast.cjs';
@@ -1236,6 +1237,12 @@ export function wrapThumbnailDirections(original, native = {}) {
   const wrapped = thumbnailDirections.wrapSetGenerator(original, { ...native, stats });
   globalThis.__vfThumbDirections = { stats, version: thumbnailDirections.VERSION };
   return wrapped;
+}
+
+// archive-fallback-v1 (archive-fallback-install.py, 2026-12-16): b_roll_video searches YouTube first, then the bundle's
+// Destockd archive, then the normal fallback chain. Knob /data/runtime/vf-archive-fallback.json {"enabled": true}.
+export function wrapArchiveFallback(lookup, native = {}) {
+  return archiveFallback.wrapLookup(lookup, archiveFallback.nativeFrom(native));
 }
 
 // STT single-letter glitch retry (stt-glitch-retry-install.py, 2026-12-05): a voiceover clip whose transcript came back

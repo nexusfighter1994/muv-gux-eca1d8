@@ -651,6 +651,9 @@ def node():
         if 'node.sttGlitchRetry' not in previous['report']:
             # Added 2026-12-05 (stt-glitch-retry-install.py); node() installs it right behind the thumbnail directions.
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.sttGlitchRetry': 'ok'}}
+        if 'node.archiveFallback' not in previous['report']:
+            # Added 2026-12-16 (archive-fallback-install.py); node() installs it right behind the STT glitch retry.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.archiveFallback': 'ok'}}
         if 'ui.thumbnailDirections' not in previous['report']:
             # Added 2026-12-04; ui() adds the form field script (ui/vf-thumb-directions.js) to index.html.
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'ui.thumbnailDirections': 'ok'}}
@@ -768,6 +771,9 @@ def node():
         note('node.thumbnailDirections', True)
         text = runpy.run_path(str(HERE / 'stt-glitch-retry-install.py'))['patch_node'](text)
         note('node.sttGlitchRetry', True)
+        # 2026-12-16 owner: b_roll_video = YouTube first, then the Destockd archive, then the normal fallback chain.
+        text = runpy.run_path(str(HERE / 'archive-fallback-install.py'))['patch_node'](text)
+        note('node.archiveFallback', True)
         write(bundle, text, crlf)
         note('node.bundle', True, 'already patched')
         (target / 'hooks-build.json').write_text(json.dumps({

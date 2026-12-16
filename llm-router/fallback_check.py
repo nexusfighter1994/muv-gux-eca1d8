@@ -74,6 +74,7 @@ INFO = re.compile(r"(?:^|[\s:-])(INFO|DEBUG)(?=[\s:]|$)")
 BAD = re.compile(r"(?i)\b(failed|error|blocked|timed out|unavailable)\b")
 HOST = re.compile(r"^https?://([^/]+)")
 LST = "/root/mc/fallback-log-state.json"
+AST = "/var/lib/docker/volumes/aufsetzen-apps_vidforge-data/_data/runtime/vf-archive-fallback-stats.json"   # archive-fallback-v1 counters (hourly)
 
 def load(p, d=None):
     try: return json.load(open(p))
@@ -134,6 +135,17 @@ def log_spikes(L, save):
         json.dump({"runs": runs[-12:]}, open(LST, "w"))
     return sorted(out, reverse=True), agg, bmins
 
+def archive(now, mins):
+    """archive fallback (Destockd after YouTube found nothing, since 16.12.): hourly counters written by the API"""
+    d = load(AST)
+    if not d:   # no counters yet: show zeros while the switch is on, nothing when the module is not there
+        k = load(AST.replace("-stats.json", ".json"))
+        return collections.Counter() if k and k.get("enabled", True) else None
+    h0 = time.strftime("%Y-%m-%dT%H", time.gmtime(now - mins * 60)); c = collections.Counter()
+    for h, b in (d.get("hours") or {}).items():
+        if h >= h0: c.update({k: v for k, v in b.items() if isinstance(v, int)})
+    return c
+
 def extreme(win, base, scale, nmin):
     out = []
     for k, n in win.items():
@@ -163,6 +175,10 @@ def run(db, now, mins, verbose=False, save=False):
         spikes, agg, bmins = log_spikes(L, save)
         lt = " | Log %.0f min: warn %d, error %d%s" % (L["mins"], L["lv"]["warn"], L["lv"]["error"], "" if bmins >= 45 else " (Vergleich ab naechster Runde)")
         for _, k, n, exp in spikes[:2]: bad.append("Log '%s' %d (sonst %.0f)" % (k[:90], n, exp))
+    ar = archive(now, mins)
+    if ar is not None:
+        lt += " | Archiv: %d versucht, %d gefunden%s" % (ar["tried"], ar["found"], ", %d Fehler" % ar["errors"] if ar["errors"] else "")
+        if ar["errors"] >= 10: bad.append("Archiv-Fallback %d Fehler" % ar["errors"])
     line = ("FALLBACKS %.0f min: B-Roll-Video %.0f %% (%d von %d, Vortag %.0f %%; %s) | Animation %.0f %% (%d von %d) | ohne Webbild %d"
             " | Bild-KI-Ersatz %d | Thumbnail-Ersatz %d | ClipVault-Suche %d%s | auffaellig: %s"
             % (mins, vp, vf, vn, bp, why_v, ap, af, an, grp("ohne Webbild"), grp("Bild-KI"), grp("Thumbnail"), grp("ClipVault"), lt, "; ".join(bad) or "nichts"))
