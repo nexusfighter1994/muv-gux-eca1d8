@@ -8,7 +8,10 @@
   if (globalThis.__vfApiMon && globalThis.__vfApiMon.on) return 'already running since ' + globalThis.__vfApiMon.sinceIso;
   const ph = process.getBuiltinModule('node:perf_hooks'), v8 = process.getBuiltinModule('node:v8'), fs = process.getBuiltinModule('node:fs');
   const inspector = process.getBuiltinModule('node:inspector');
-  const cfg = Object.assign({ dir: '/data/runtime', lineMs: 600000, hours: [1, 2, 3, 4, 6, 8, 12, 18, 24, 36, 48], hourMs: 3600000, interval: 524288 }, globalThis.__vfApiMonCfg || {});
+  // 2026-12-17: heap sampling is opt-in now (globalThis.__vfApiMonCfg = { hours: [...] } before installing). Its 24 h and 48 h
+  // snapshots run on the API main thread and froze the API for 191 s (16.12. 13:12Z) and 170 s (17.12. 13:12Z); fixes-check
+  // re-installs this monitor after every API start, so a default schedule would bring those freezes back.
+  const cfg = Object.assign({ dir: '/data/runtime', lineMs: 600000, hours: [], hourMs: 3600000, interval: 524288 }, globalThis.__vfApiMonCfg || {});
   const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 13) + 'Z';
   const M = { on: true, since: Date.now(), sinceIso: new Date().toISOString(), cfg, errors: 0, lastError: null, lines: 0, snaps: [], timers: [],
     gc: { major: 0, majorMs: 0, minor: 0, minorMs: 0, inc: 0, incMs: 0 } };
@@ -52,7 +55,7 @@
       if (hours >= cfg.hours[cfg.hours.length - 1]) M.session.post('HeapProfiler.stopSampling', () => {});
     } catch (e) { fail(e); } });
   } catch (e) { fail(e); } };
-  try {
+  if (cfg.hours.length) try {
     fs.mkdirSync(snapDir, { recursive: true });
     M.session = new inspector.Session(); M.session.connect();
     M.session.post('HeapProfiler.startSampling', { samplingInterval: cfg.interval }, err => { if (err) fail(err); });
@@ -62,5 +65,5 @@
   M.stop = () => { try { M.on = false; for (const t of M.timers) { clearInterval(t); clearTimeout(t); } if (M.obs) M.obs.disconnect(); if (M.h) M.h.disable(); if (M.session) { M.session.post('HeapProfiler.stopSampling', () => { try { M.session.disconnect(); } catch (e) {} }); } return 'stopped'; } catch (e) { fail(e); return 'stop failed'; } };
   globalThis.__vfApiMon = M;
   line();
-  return 'installed, snapshots to ' + snapDir + ', errors ' + M.errors + (M.lastError ? ' ' + M.lastError : '');
+  return 'installed, ' + (cfg.hours.length ? 'snapshots to ' + snapDir : 'no heap sampling') + ', errors ' + M.errors + (M.lastError ? ' ' + M.lastError : '');
 })()

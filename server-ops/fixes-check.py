@@ -19,7 +19,7 @@ W = "/opt/aufsetzen/claude-watch"; C = "aufsetzen-vidforge"; BASE = W + "/fixes-
 OPTIONAL = {"__vfAnyTrace", "__vfApiMon", "__vfAnyUnpin", "__vfSqlSweep", "__vfHomeSiglip503Retry", "__vfMattePrimary", "__vfRunpodOffers"}
 JS = r"""(() => { const G = globalThis; const names = Object.keys(G).filter(k => /^__vf/.test(k)).sort();
   const relay = AbortSignal.any && AbortSignal.any.__vfAnyRelay; const boot = G.__vfBootHotInstalls || {};
-  const checks = { unpin: !!(G.__vfAnyUnpin || (relay && relay.stats && 'unpinned' in relay.stats)),
+  const checks = { openaiImagesOnly: !!(G.__vfOpenAIImagesOnly && G.fetch && G.fetch.__vfOpenAIImagesOnly), unpin: !!(G.__vfAnyUnpin || (relay && relay.stats && 'unpinned' in relay.stats)),
     laneRelease: !!G.__vfLaneRelease, homeImageShare: !!G.__vfHomeImageShare,
     remoteAdmit: !!(G.__vfRemoteAdmit && G.__vfRemoteAdmit.installed),
     ramGate: typeof G.__vfRealHeadroom === 'function', sqlSweep: !!((G.__vfSqlSweep && G.__vfSqlSweep.on) || /v3\.[3-9]/.test((G.__vfQueueTurbo && G.__vfQueueTurbo.stats && G.__vfQueueTurbo.stats.version) || '')),

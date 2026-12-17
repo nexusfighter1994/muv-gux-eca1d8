@@ -13,6 +13,7 @@ function setup() {
     request: async (url, options) => { calls.push({ url, options }); return { data: [{ b64_json: PNG.toString('base64') }], usage: { total_tokens: 1 } }; },
     download: async () => { throw Error('no download expected'); },
     recordUsage: row => usage.push(row), emit: event => events.push(event),
+    models: () => ({ model: 'gpt-image-2', editModel: 'gpt-image-2' }),   // v3: no knob file = v2 behaviour
   });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oi-'));
   const route = model => ({ id: adapter.ID, provider: adapter.ID, model, credential: { apiKey: 'test-key' } });
@@ -20,7 +21,7 @@ function setup() {
 }
 
 test('version and models', () => {
-  assert.equal(adapter.VERSION, 'openai-images-v2');
+  assert.equal(adapter.VERSION, 'openai-images-v3');
   assert.equal(adapter.MODEL, 'gpt-image-2');
   assert.equal(adapter.TRANSPARENT_MODEL, 'gpt-image-2.5-flare');
 });

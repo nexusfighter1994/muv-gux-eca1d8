@@ -172,6 +172,9 @@ if (process.env.VF_DOWNLOAD_FIX !== '0') { try { process.getBuiltinModule('modul
 // 2026-12-17: Storyblocks MCP search_videos needs content_type footage|motionbackgrounds|templates|all; the bundle sends
 // "video" and every Storyblocks search failed (knob /data/runtime/vf-storyblocks-args.json).
 if (process.env.VF_STORYBLOCKS_ARGS !== '0') { try { process.getBuiltinModule('module').createRequire(import.meta.url)('./storyblocks-args.cjs').install(); } catch (error) { console.error('[vf-custom] storyblocks-args unavailable', error); } }
+// 2026-12-17 owner: "openai api will ich NUR für bilder nutzen! ... NUR BILDER!": requests to api.openai.com other than
+// /v1/images/* (and GET /v1/models*) and every chatgpt.com call are answered locally with 403 (knob /data/runtime/vf-openai-images-only.json).
+if (process.env.VF_OPENAI_IMAGES_ONLY !== '0') { try { process.getBuiltinModule('module').createRequire(import.meta.url)('./openai-images-only.cjs').install(); } catch (error) { console.error('[vf-custom] openai-images-only unavailable', error); } }
 export function spawnProxyStats() { return globalThis.__vfSpawnProxy?.stats ?? null; }
 // Shared /proc snapshot for the native render memory sampler (proc-scan-cache-install.py).
 export const procScanTable = procScan.procScanTable;

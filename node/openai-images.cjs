@@ -8,7 +8,19 @@ const MODEL = 'gpt-image-2';
 // ("Transparent background is not supported for this model"; 622 such failures in 48 h, each one
 // fell back to fal). gpt-image-2.5-flare supports it natively, so transparent requests use that model.
 const TRANSPARENT_MODEL = 'gpt-image-2.5-flare';
-const VERSION = 'openai-images-v2';
+const VERSION = 'openai-images-v3';
+// vf-custom:openai-images-v3 (2026-12-17, owner: "Finde den weg das umzustellen! Auf 2.5"): the model of a request that is
+// not transparent comes from /data/runtime/vf-openai-images.json {"model", "editModel"} (read per request; allowed ids:
+// gpt-image-2, gpt-image-2.5-flare). "model" = generations without a reference image (scene images, thumbnails),
+// "editModel" = edits with reference images. No file or an unknown id = gpt-image-2, exactly as v2.
+const MODEL_KNOB = '/data/runtime/vf-openai-images.json';
+const ALLOWED_MODELS = new Set([MODEL, TRANSPARENT_MODEL]);
+function chosenModels(read = file => require('node:fs').readFileSync(file, 'utf8')) {
+  try {
+    const knob = JSON.parse(read(process.env.VF_OPENAI_IMAGES_KNOB || MODEL_KNOB)) || {};   // env: tests only
+    return { model: ALLOWED_MODELS.has(knob.model) ? knob.model : MODEL, editModel: ALLOWED_MODELS.has(knob.editModel) ? knob.editModel : MODEL };
+  } catch { return { model: MODEL, editModel: MODEL }; }
+}
 const BASE = 'https://api.openai.com/v1';
 const IMAGE_LIMIT = 20 * 1024 * 1024;
 // vf-custom:openai-images-thumb16x9 (2026-11-23, owner: "eigentlich sollte ja direkt 16:9 generiert werden koennen ...
@@ -76,12 +88,15 @@ function wrapThumbnailRoutes(original, { getCredential, order, readModel, enable
   };
 }
 
-function createOpenAIImagesRenderer({ request, download, recordUsage, emit = () => {}, wide = nativeWide }) {
+function createOpenAIImagesRenderer({ request, download, recordUsage, emit = () => {}, wide = nativeWide, models = chosenModels }) {
   if (typeof request !== 'function' || typeof download !== 'function' || typeof recordUsage !== 'function') throw Error('Native image dependencies required');
   return async function render(args) {
     const { route, prompt, aspectRatio = '16:9', destPath, jobId = null, usageMeta = {}, signal } = args;
     if (route?.provider !== ID || (route.model !== MODEL && route.model !== TRANSPARENT_MODEL)) throw failure('Direct OpenAI images only supports gpt-image-2 and gpt-image-2.5-flare');
-    const model = args.background === 'transparent' ? TRANSPARENT_MODEL : route.model;
+    const hasReferences = (Array.isArray(args.referenceImagePaths) ? args.referenceImagePaths.length : 0)
+      + (Array.isArray(args.referenceImageUrls) ? args.referenceImageUrls.length : 0) > 0;
+    const pick = route.model === MODEL ? models() : null;
+    const model = args.background === 'transparent' ? TRANSPARENT_MODEL : pick ? (hasReferences ? pick.editModel : pick.model) : route.model;
     const key = route.credential?.apiKey;
     if (!key) throw failure('OpenAI Images credential is not configured');
     signal?.throwIfAborted();
@@ -173,5 +188,5 @@ function createOpenAIImagesRenderer({ request, download, recordUsage, emit = () 
   };
 }
 
-module.exports = { ID, MODEL, TRANSPARENT_MODEL, VERSION, LEGACY_SIZE, THUMB_WIDE_SIZE, sizeFor, sizeRejected, nativeWide,
+module.exports = { ID, MODEL, TRANSPARENT_MODEL, VERSION, MODEL_KNOB, ALLOWED_MODELS, chosenModels, LEGACY_SIZE, THUMB_WIDE_SIZE, sizeFor, sizeRejected, nativeWide,
   createOpenAIImagesRenderer, wrapImageRoutes, wrapThumbnailRoutes };

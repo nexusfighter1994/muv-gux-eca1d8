@@ -170,7 +170,7 @@ def run(db, now, mins, verbose=False, save=False):
         if k.split("->")[0] in VIDEO: rs[k.split(" ", 1)[1]] += n
     why_v = ", ".join("%s %.0f %%" % (r, 100.0 * n / max(1, vf)) for r, n in rs.most_common(2)) or "-"
     grp = lambda pre: sum(n for k, n in E["win"].items() if k.startswith(pre))
-    if vn >= 30 and vp >= 60: bad.append("B-Roll-Video %.0f %% Fallback" % vp)
+    if vn >= 30 and vp >= 60: bad.append("B-Roll-Video ohne Clip %.0f %%" % vp)
     if an >= 10 and ap >= 30: bad.append("Animationen %.0f %% Fallback" % ap)
     for j, n in E["job"].most_common(2):
         if n >= 40 and n >= 0.8 * (n + E["jobkept"][j]): bad.append("Video %s %d Fallbacks (%s)" % (j[:8], n, E["jobkey"][j].most_common(1)[0][0]))
@@ -198,7 +198,9 @@ def run(db, now, mins, verbose=False, save=False):
         if kn.get("enabled", True) or ar["tried"]:   # archive switched off 17.12. (owner): only shown while it runs
             lt += " | Archiv: %d versucht, %d gefunden%s" % (ar["tried"], ar["found"], ", %d Fehler" % ar["errors"] if ar["errors"] else "")
             if ar["errors"] >= 10: bad.append("Archiv-Fallback %d Fehler" % ar["errors"])
-    line = ("FALLBACKS %.0f min: B-Roll-Video %.0f %% (%d von %d, Vortag %.0f %%; %s) | Animation %.0f %% (%d von %d) | ohne Webbild %d"
+    # 17.12. owner: "Mit fallback meine ich bei broll video nun nur mehr den prozentteil wenn auch storyblocks nichts fand":
+    # the share already counts only final fallbacks (Storyblocks hits end as kept b_roll_video, 86 of 88 checked); label says so.
+    line = ("FALLBACKS %.0f min: B-Roll-Video ohne Clip %.0f %% (YouTube und Storyblocks leer: %d von %d, Vortag %.0f %%; %s) | Animation %.0f %% (%d von %d) | ohne Webbild %d"
             " | Bild-KI-Ersatz %d | Thumbnail-Ersatz %d | ClipVault-Suche %d%s | auffaellig: %s"
             % (mins, vp, vf, vn, bp, why_v, ap, af, an, grp("ohne Webbild"), grp("Bild-KI"), grp("Thumbnail"), grp("ClipVault"), lt, "; ".join(bad) or "nichts"))
     if verbose:
