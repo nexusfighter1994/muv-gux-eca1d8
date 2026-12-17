@@ -6,15 +6,24 @@ The app itself removes them only 24 h after completion; with 8 parallel videos t
 Every run (cron, every 15 min): videos with queue status 'completed', pipeline stage 'completed',
 completed 2 h to 3 days ago, a safe project name and at least one MP4 > 50 MB on the project's top level
 -> remove what the app's own sweep would remove 22 h later (chunks/, source/ and the swept bin subfolders;
-bin/tts and thumbnail files stay). Never symlinks, never anything else. Each removal is logged with its
+thumbnail files stay). Never symlinks, never anything else. Each removal is logged with its
 size before it happens.
+
+2026-11-20 (owner: "Ja a und b loeschen" after the disk analysis - 323 GB of leftovers sat in finished
+projects): additionally home-scene-previews/ (our Home scene mod, nothing ever removed it) 2 h after
+completion, and bin/tts, music/ and audio/ (raw voice takes, music bed, voice stem - only needed to
+re-render or re-mix a finished video) 24 h after completion. VF_AUTO_RETENTION_MAX_AGE_H widens the
+3-day window for a one-time backlog run. Extra groups off: touch vf-auto-retention-extra.off
 Off switch: touch /opt/aufsetzen/claude-watch/vf-auto-retention.off
 Usage: vf-auto-retention.py [--dry]"""
-import os, re, shutil, sqlite3, subprocess, sys, time
+import calendar, os, re, shutil, sqlite3, subprocess, sys, time
 
 DATA = os.environ.get('VF_DATA_DIR', '/var/lib/docker/volumes/aufsetzen-apps_vidforge-data/_data')
 OFF = os.environ.get('VF_AUTO_RETENTION_OFF', '/opt/aufsetzen/claude-watch/vf-auto-retention.off')
-MIN_AGE_H, MAX_AGE_H, FINAL_MIN_BYTES = 2, 72, 50 * 2**20
+MIN_AGE_H, MAX_AGE_H, FINAL_MIN_BYTES = 2, float(os.environ.get('VF_AUTO_RETENTION_MAX_AGE_H', '72')), 50 * 2**20
+EXTRA_OFF = os.environ.get('VF_AUTO_RETENTION_EXTRA_OFF', '/opt/aufsetzen/claude-watch/vf-auto-retention-extra.off')
+# (subdir, minimum hours since completion). Not swept by the app at all; see the 2026-11-20 note above.
+EXTRA_SUBDIRS = (('home-scene-previews', 2), ('bin/tts', 24), ('music', 24), ('audio', 24))
 # Exactly what the app's own 24 h sweep removes (bundle: chunks/, source/, bin/translation-source and the
 # bin subfolders FGa), only earlier. bin/tts and the thumbnail work files stay, as the app keeps them.
 SUBDIRS = ('chunks', 'source', 'bin/final', 'bin/cta', 'bin/avatar', 'bin/transcript', 'bin/source-transcript',
@@ -60,7 +69,9 @@ def run(dry=False, now=None, out=print):
         root = os.path.realpath(os.path.join(projects, slug))
         if not root.startswith(projects + os.sep) or not os.path.isdir(root):
             continue
-        present = [s for s in SUBDIRS if os.path.isdir(os.path.join(root, s)) and not os.path.islink(os.path.join(root, s))
+        age_h = (now - calendar.timegm(time.strptime(completed[:19], '%Y-%m-%dT%H:%M:%S'))) / 3600
+        wanted = list(SUBDIRS) + ([] if os.path.exists(EXTRA_OFF) else [sub for sub, hours in EXTRA_SUBDIRS if age_h >= hours])
+        present = [s for s in wanted if os.path.isdir(os.path.join(root, s)) and not os.path.islink(os.path.join(root, s))
                    and not os.path.islink(os.path.dirname(os.path.join(root, s)))
                    and os.path.realpath(os.path.join(root, s)).startswith(root + os.sep)]
         if not present:
