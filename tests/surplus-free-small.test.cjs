@@ -63,3 +63,18 @@ test('v25f: Numes repeats a full pool three times after 0.5 s, anything else han
   assert.equal(await go(['ok']), 'ok', 'no pause after a full pool');
   await assert.rejects(go(['timeout', 'ok']), { code: 'surplus_numesflash_key_exhausted' }); assert.equal(calls, 1);
 });
+
+test('v25g: knob skipKinds keeps big steps off a leg without a request', async () => {
+  let calls = 0;
+  const before = M.extraStats.freepi.kindSkips || 0;
+  const attempt = M.wrapAttempt(async () => { calls++; return 'ok'; }, { wait: async () => {}, random: () => 0,
+    settings: () => ({ ...M.EXTRA_DEFAULTS, retries: 0, maxConcurrent: 20, skipKinds: ['visualPlannerDocs', 'thumbnailPromptWriter'] }) });
+  const go = kind => attempt({ spec: { ...deep, surplusKey: 'freepi' }, kind, opts: {} });
+  await assert.rejects(go('visualPlannerDocs'), { code: 'surplus_freepi_key_exhausted' });
+  assert.equal(calls, 0, 'no request for a skipped step');
+  assert.equal(await go('brollSegmentScorerFrames'), 'ok');
+  assert.equal(calls, 1);
+  assert.equal((M.extraStats.freepi.kindSkips || 0) - before, 1);
+  const k = v => M.readExtraKnob('x', () => JSON.stringify({ skipKinds: v }), { ...M.EXTRA_DEFAULTS }).skipKinds;
+  assert.deepEqual(k(['a', 'b']), ['a', 'b']); assert.equal(k('a'), undefined); assert.equal(k(['a', 3]), undefined);
+});

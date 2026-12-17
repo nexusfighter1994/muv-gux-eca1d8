@@ -8,7 +8,7 @@
 const fs = require('node:fs');
 const { AsyncLocalStorage } = require('node:async_hooks');
 
-const VERSION = 'surplus-model-keys-v25f';
+const VERSION = 'surplus-model-keys-v25g';
 const FILE = '/data/runtime/surplus-deepseek-key';
 const MODELS = new Set(['deepseek-v4.1-flash']);
 const KEY = /^inf_[A-Za-z0-9]{16,128}$/;
@@ -357,6 +357,10 @@ function readExtraKnob(file, read = path => fs.readFileSync(path, 'utf8'), defau
   // beforeSurplus:true runs right before the native Surplus route, after every other extra leg.
   if (typeof raw?.beforeSurplus === 'boolean') out.beforeSurplus = raw.beforeSurplus;
   if (typeof raw?.freeFirst === 'boolean') out.freeFirst = raw.freeFirst; // v24c
+  // v25g (2026-12-17, owner: "mach dann freepi da raus wenn wir dadurch quali verlieren bei den grossen steps"): step names
+  // that skip this leg without a request. Freepi stops every answer at 8,192 tokens (reasoning at 5,461): the visual plan and
+  // the thumbnail prompts came back cut (bad JSON) or nearly empty (44-46 chunks without a plan).
+  if (Array.isArray(raw?.skipKinds) && raw.skipKinds.every(k => typeof k === 'string' && k)) out.skipKinds = Object.freeze([...raw.skipKinds]);
   return out;
 }
 function readThirdKnob(file = THIRD_KNOB, read) { return readExtraKnob(file, read); }
@@ -728,6 +732,13 @@ function wrapAttempt(original, { scope = keyScope, settings = extraSettings, wai
     const cfg = settings(id);
     const signal = argv[0]?.opts?.signal;
     const visionOnly = argv[0]?.spec?.surplusVisionOnly === true;
+    // v25g: a step on this leg's skip list (knob skipKinds) hands over at once, without a request
+    const stepKind = String(argv[0]?.kind || '');
+    if (stepKind && Array.isArray(cfg.skipKinds) && cfg.skipKinds.includes(stepKind)) {
+      st.kindSkips = (st.kindSkips || 0) + 1;
+      throw Object.assign(new Error(`Surplus ${id} leg: step ${stepKind} is kept off this leg (knob skipKinds); continuing with the next leg`),
+        { code: `surplus_${id}_key_exhausted`, provider: 'surplus', noRetry: true });
+    }
     // v9: this key had no seller above its minimum discount for this model a moment ago -> skip without a request
     const mk = id + '|' + modelOf(argv[0]?.spec?.model);
     if (now() < (marketDry.get(mk) || 0)) {

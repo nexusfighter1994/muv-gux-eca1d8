@@ -1,0 +1,1 @@
+JSON.stringify((()=>{const s=globalThis.__vfFreepiBigSteps;if(!s)return {none:true};const {restore,...rest}=s;return {...rest,fetchIsGuard:!!(globalThis.fetch&&globalThis.fetch.name==="vfFreepiBigSteps")};})())

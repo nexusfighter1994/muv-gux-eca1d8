@@ -213,7 +213,7 @@ All hotfixes from 2026-11-28 are modularized in `vf-custom` (stock VidForge stay
   `surplus-deepseek-key`; free/cheap OpenAI-compatible providers `runcrate-key`, `openference-key`, `freemodel-key`,
   `llmtr-key`, `numes-key`, `tokenharbor-key`, `freepi-key`, `experiential-key`, `munito-key`, `zro-key`, `beatapi-key`,
   `apinex-key`, `cheapllm-key`. Each leg has a knob `vf-<leg>.json` (`enabled`, `vision`, `text`, `retries`,
-  `maxConcurrent`); a missing key file = leg skipped. Create only the accounts you want; the minimum discount is set in
+  `maxConcurrent`, optional `skipKinds` = step names kept off that leg); a missing key file = leg skipped. Create only the accounts you want; the minimum discount is set in
   each Surplus account, not here.
 - **Live price router:** `llm-router/llm-router.py` as a host service (`llm-router/vf-llm-router.service`; copy the folder to
   `/opt/aufsetzen/vf-custom/llm-router/`, `systemctl enable --now vf-llm-router`). Every 2 s it asks Surplus for the best
@@ -384,6 +384,11 @@ list and private folder path to your setup before the first use.
   concurrency only adds 429s and aborted calls; set `maxConcurrent` to what the provider really runs at once.
 - **Use scarce free slots for the expensive calls.** Vision scoring calls carried about half of the token
   cost; `text: false` keeps a small free leg on vision chains only.
+- **Check a free provider's output cap.** Freepi stops every answer at 8,192 tokens (reasoning at 5,461) and still
+  reports "stop": the visual plan and the thumbnail prompts came back cut or nearly empty. Find such caps by counting
+  answers that end at exactly the same token count (usage records), then keep the big steps off that leg with
+  `"skipKinds": ["visualPlannerDocs", "visualPlannerTop10", "thumbnailPromptWriter", "thumbnailBlueprintAnalyzer",
+  "hyperframesAuthor", "segmentPlanner", "segmentPlannerCombined", "overlayTargetRefiner"]` in its knob.
 - **A paid fallback can cost 10x the main route.** Compare the cost per call before putting a paid leg in
   front: a deeply discounted marketplace route was ~0.00023 $ per call, a list-price provider ~0.0025 $.
 - **Check quality before adding a model.** Replay real production calls (vision scores against a fixed
