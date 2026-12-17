@@ -7,11 +7,16 @@ Logic in node/archive-fallback.cjs (hot-installed 2026-12-16 12:47:35Z with serv
 This installer appends one tail hook that wraps the segment renderer lookup (znc in 2026.12.08.13, cache map hht): the
 b_roll_video renderer then gets a deps.searchAndAnalyze that runs the normal YouTube search first (archive off) and only
 after NoVideoFoundError the bundle's own Destockd archive round (YouTube stubbed). Knob /data/runtime/vf-archive-fallback.json.
+
+v3 (2026-12-17, owner connected Storyblocks, "Nun scheissen wir auf Archiv"): the hook also hands over the bundle's
+Storyblocks pick (Wyo in 2026.12.08.13) and its status (H8e with the Labs daily cap D9) so archive-fallback-v2 can run
+Storyblocks after YouTube (knob key "storyblocks").
 """
 import re
 
 MARKER_V1 = '/* vf-custom:archive-fallback-v1 */'
-MARKER = '/* vf-custom:archive-fallback-v2 */'   # v2 (16.12. ~20Z): also hands over the query writers for english-query-v1
+MARKER_V2 = '/* vf-custom:archive-fallback-v2 */'   # v2 (16.12. ~20Z): also hands over the query writers for english-query-v1
+MARKER = '/* vf-custom:archive-fallback-v3 */'   # v3 (17.12.): also hands over the Storyblocks pick + status
 
 
 def _one(pattern, text, what):
@@ -42,19 +47,30 @@ def names(text):
     if len(set(writers)) != 1:
         raise RuntimeError(f'archive fallback fingerprint missing or ambiguous ({len(set(writers))}): query writers')
     writer, fallback = writers[0]
-    return {'lookup': lookup, 'cache': cache, 'search': search, 'error': error, 'writer': writer, 'fallback': fallback}
+    # v3: the bundle's Storyblocks pick, the renderer still taking it (and the Storyblocks-first switch) from deps,
+    # the status function and the Labs daily cap
+    pick = _one(r'async function ([\w$]+)\(\{job:e,slug:t,segment:r,videoBrief:n,footageTopic:o=null,usedBrollUrls:i=\[\],'
+                r'brollClaims:a=null,deps:s=\{\}\}=\{\}\)\{let c=e\?\.id\?\?e\?\.jobId\?\?null', text, 'Storyblocks pick')
+    if not re.search(r'\(u\.pickStoryblocksFootage\|\|' + re.escape(pick) + r'\)', text) or '(u.wantsStoryblocks||' not in text:
+        raise RuntimeError('archive fallback: renderer no longer takes the Storyblocks pick / switch from deps')
+    status = _one(r'function ([\w$]+)\(\{dailyCap:e=[\w$]+\}=\{\}\)\{let t=[\w$]+\(\),r=[\w$]+\(\),n=0;try\{n=[\w$]+\(\)\}'
+                  r'catch\{\}return\{connected:', text, 'Storyblocks status')
+    cap = _one(r'function ([\w$]+)\(\)\{let e=Number\([\w$]+\(\)\.storyblocksDailyCap\);', text, 'Storyblocks daily cap')
+    return {'lookup': lookup, 'cache': cache, 'search': search, 'error': error, 'writer': writer, 'fallback': fallback,
+            'pick': pick, 'status': status, 'cap': cap}
 
 
 def hook(n):
     return (f'{MARKER};(()=>{{try{{{n["lookup"]}=__vfCustom.wrapArchiveFallback({n["lookup"]},{{'
             f'cache:()=>{n["cache"]},search:(...a)=>{n["search"]}(...a),noVideo:()=>{n["error"]},'
-            f'writer:(...a)=>{n["writer"]}(...a),fallbackWriter:(...a)=>{n["fallback"]}(...a)}});'
+            f'writer:(...a)=>{n["writer"]}(...a),fallbackWriter:(...a)=>{n["fallback"]}(...a),'
+            f'storyblocks:(...a)=>{n["pick"]}(...a),storyblocksStatus:()=>{n["status"]}({{dailyCap:{n["cap"]}()}})}});'
             '__vfCustom.report("archiveFallback",true)}catch(e){__vfCustom.report("archiveFallback",false,String(e))}})();')
 
 
 def patch_node(text):
-    if MARKER_V1 in text and MARKER not in text:   # upgrade: drop the v1 hook line, the v2 line replaces it
-        text = '\n'.join(l for l in text.split('\n') if not l.startswith(MARKER_V1))
+    if (MARKER_V1 in text or MARKER_V2 in text) and MARKER not in text:   # upgrade: drop older hook lines, v3 replaces them
+        text = '\n'.join(l for l in text.split('\n') if not (l.startswith(MARKER_V1) or l.startswith(MARKER_V2)))
     if MARKER in text:
         if text.count(MARKER) != 1:
             raise RuntimeError('archive fallback hook duplicated')

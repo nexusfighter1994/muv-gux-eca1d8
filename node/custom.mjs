@@ -169,6 +169,9 @@ if (process.env.VF_UPLOAD_FIX !== '0') { try { process.getBuiltinModule('module'
 if (process.env.VF_IMAGE_SEARCH_DOUBLE !== '0') { try { process.getBuiltinModule('module').createRequire(import.meta.url)('./vf-image-search-double.cjs').install(); } catch (error) { console.error('[vf-custom] vf-image-search-double unavailable', error); } }
 // 2026-11-29: 4 MiB coalesced local fflow GET downloader + 4 MiB media/download stream HWM (companion to vf-upload-fix).
 if (process.env.VF_DOWNLOAD_FIX !== '0') { try { process.getBuiltinModule('module').createRequire(import.meta.url)('./vf-download-fix.cjs').install(); } catch (error) { console.error('[vf-custom] vf-download-fix unavailable', error); } }
+// 2026-12-17: Storyblocks MCP search_videos needs content_type footage|motionbackgrounds|templates|all; the bundle sends
+// "video" and every Storyblocks search failed (knob /data/runtime/vf-storyblocks-args.json).
+if (process.env.VF_STORYBLOCKS_ARGS !== '0') { try { process.getBuiltinModule('module').createRequire(import.meta.url)('./storyblocks-args.cjs').install(); } catch (error) { console.error('[vf-custom] storyblocks-args unavailable', error); } }
 export function spawnProxyStats() { return globalThis.__vfSpawnProxy?.stats ?? null; }
 // Shared /proc snapshot for the native render memory sampler (proc-scan-cache-install.py).
 export const procScanTable = procScan.procScanTable;

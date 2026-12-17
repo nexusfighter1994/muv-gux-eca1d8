@@ -188,8 +188,16 @@ def run(db, now, mins, verbose=False, save=False):
         lt += " | Englisch ergaenzt: %d von %d" % (eqc["added"], eqc["checked"])
     ar = archive(now, mins)
     if ar is not None:
-        lt += " | Archiv: %d versucht, %d gefunden%s" % (ar["tried"], ar["found"], ", %d Fehler" % ar["errors"] if ar["errors"] else "")
-        if ar["errors"] >= 10: bad.append("Archiv-Fallback %d Fehler" % ar["errors"])
+        kn = load(AST.replace("-stats.json", ".json")) or {}
+        # Storyblocks after YouTube (archive-fallback-v2, 17.12.): hourly keys sbTried/sbFound/sbEmpty/sbSkipped/...
+        if kn.get("storyblocks") or ar["sbTried"] or ar["sbSkipped"]:
+            sbe = ar["sbErrors"] + ar["sbLimited"] + ar["sbTimeouts"]
+            lt += " | Storyblocks: %d versucht, %d gefunden, %d leer%s%s" % (ar["sbTried"], ar["sbFound"], ar["sbEmpty"],
+                  ", %d uebersprungen" % ar["sbSkipped"] if ar["sbSkipped"] else "", ", %d Fehler/Limit" % sbe if sbe else "")
+            if sbe >= 10: bad.append("Storyblocks %d Fehler/Limit" % sbe)
+        if kn.get("enabled", True) or ar["tried"]:   # archive switched off 17.12. (owner): only shown while it runs
+            lt += " | Archiv: %d versucht, %d gefunden%s" % (ar["tried"], ar["found"], ", %d Fehler" % ar["errors"] if ar["errors"] else "")
+            if ar["errors"] >= 10: bad.append("Archiv-Fallback %d Fehler" % ar["errors"])
     line = ("FALLBACKS %.0f min: B-Roll-Video %.0f %% (%d von %d, Vortag %.0f %%; %s) | Animation %.0f %% (%d von %d) | ohne Webbild %d"
             " | Bild-KI-Ersatz %d | Thumbnail-Ersatz %d | ClipVault-Suche %d%s | auffaellig: %s"
             % (mins, vp, vf, vn, bp, why_v, ap, af, an, grp("ohne Webbild"), grp("Bild-KI"), grp("Thumbnail"), grp("ClipVault"), lt, "; ".join(bad) or "nichts"))
