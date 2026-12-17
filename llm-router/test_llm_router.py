@@ -5,6 +5,7 @@ plan = lambda market, rel=None: R.build(C, market, rel or R.Reliability(), 1000.
 class T(unittest.TestCase):
     def test_parse(self):
         self.assertEqual(R.parse_best("Best estimated discount among the 149 offer(s) eligible for this request is 97.0182%. Lower"), (97.0182, 149)); self.assertIsNone(R.parse_best("nope"))
+        self.assertEqual(R.parse_best("No marketplace sellers currently meet the minimum 100% listed discount for gpt-6-luna. Best listed discount among the 216 offer(s) eligible for this request is 99.891%. Lower your minimum"), (99.891, 216))
     def test_cheapest_wins_by_live_price(self):
         f = lambda m: plan(m)["kinds"]["brollSegmentScorerFrames"][0]["model"]
         self.assertEqual(f({F: 85.9, L: 86.4, G: 89.0, X: 81.9}), L)       # 12.12. 13:20Z

@@ -96,6 +96,7 @@ plan = load(RT + "/vf-llm-router.json", {}) or {}; age = now - (plan.get("at") o
 print("ROUTING %s | %d Bildbewertungen, %.0f %% nicht Flash | gespart %.2f $ (%.0f %%), gesamt seit Start %.2f $ | alle Surplus-Kosten %.2f $/h | direkt bedient %.0f %%, schlechte Antworten %d" % (
       "ok" if age < 60 and plan.get("enabled") else "STEHT", n, 100 * other / max(1, n), would - paid, 100 * (1 - paid / would) if would else 0, sav, total / mins * 60, min(100, 100 * d("served") / max(1, d("runs"))), badd))
 if age > 60: prob.append("Preiswaechter steht seit %.0f s (alte Modell-Kette laeuft)" % age)
+elif plan.get("enabled") and not plan.get("market"): prob.append("Preiswaechter liest keine Marktpreise (Plan leer, alte Modell-Kette laeuft)")  # 17.12.: Surplus text change hid this 41 h
 if d("runs") > 50 and badd > .25 * d("runs"): prob.append("Routing: viele schlechte Antworten (%d von %d)" % (badd, d("runs")))
 
 # free answers (Freepi, Numes ...): answers of the Surplus chain without any charge (owner 12.12.: use the free providers)

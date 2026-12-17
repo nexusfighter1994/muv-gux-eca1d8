@@ -1150,6 +1150,8 @@ if __name__ == '__main__':
     # (dead proxies are paused and swapped), Bing through the system curl, brave.images in the engine list.
     runpy.run_path(str(HERE / 'search-proxy-health-install.py'))['install'](_search_db.parent)
     print('[vf-custom] search.proxyHealth: ok')
+    # 2026-12-17: dead proxies whose long pause ends at the same moment go out one probe per 15 s, not in a burst.
+    print('[vf-custom] search.proxyProbe:', runpy.run_path(str(HERE / 'search-proxy-probe-install.py'))['install'](_search_db.parent))
     print('[vf-custom] search.directBing:', runpy.run_path(str(HERE / 'search-direct-bing-install.py'))['build']())
     print('[vf-custom] search.braveImages:', runpy.run_path(str(HERE / 'search-brave-images-install.py'))['build']())
     # 2026-12-01: the search app runs on Python's own asyncio loop (search-asyncio-loop/uvloop.py answers uvicorn's
@@ -1171,8 +1173,15 @@ if __name__ == '__main__':
     # heading is not text-gated (SpokenText.tsx, after the heading patch). Then rebuild the Remotion prebundle: any
     # patched source (timeline, heading, this) makes the baked bundle stale and every render would bundle again.
     subprocess.run(['node', str(HERE / 'infographic-early-start' / 'installer.cjs'),
-                    '--root', str(DIST.parent.parent), '--apply', '--prebundle'], check=True)
+                    '--root', str(DIST.parent.parent), '--apply'], check=True)
     note('render.infographicEarlyStart', True)
+    # 2026-12-17 owner "1st it gets show in the graph then suddenly it just gets hidden": a chart value (NumberText)
+    # counts up with its shape; the spoken-text gate hid the landed value again until its word. Chart values are never
+    # gated now. Runs after early-start (anchors on its block), then rebuilds the Remotion prebundle once for the
+    # timeline, heading, early-start and chart-value source patches.
+    subprocess.run(['node', str(HERE / 'infographic-count-visible' / 'installer.cjs'),
+                    '--root', str(DIST.parent.parent), '--apply', '--prebundle'], check=True)
+    note('render.chartValuesVisible', True)
     _route_install.patch_library(FRAMESHIFT_LIB)
     checks = [['node', '--check', str(FRAMESHIFT_LIB / name)] for name in _route_install.LIBRARY] + [['node', '--check', str(DIST / 'index.mjs')]] + [['node', '--check', str(p)] for p in (DIST / 'vf-custom').glob('*.mjs')] + [['node', '--check', str(p)] for p in (DIST / 'vf-custom').glob('*.cjs')] \
         + [[sys.executable, '-m', 'py_compile', str(CORE / 'ffmpeg.py'), str(ROUTES), str(CORE / 'pc_ffmpeg_hook.py'), str(CORE / 'pc_scene_hook.py'), str(CORE / 'pc_ffmpeg_protocol.py'), str(CORE / 'pc_transfer_limits.py'), str(CORE / 'ffmpeg_duration_timeout.py'), str(CORE / 'fxtransitions' / 'runner.py'), str(_search_db)]]

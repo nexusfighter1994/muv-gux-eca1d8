@@ -41,7 +41,14 @@ def live():
     markers = sorted(set(sh("docker exec %s sh -c \"grep -o 'vf-custom:[A-Za-z0-9._-]*' /app/server/dist/index.mjs | sort -u\"" % C, 60).split()))
     dist = dict(reversed(l.split(None, 1)) for l in sh("docker exec %s sh -c 'cd /app/server/dist/vf-custom && md5sum *.cjs *.mjs *.js 2>/dev/null'" % C, 60).splitlines() if l.strip())
     src = dict(reversed(l.split(None, 1)) for l in sh("cd %s && md5sum *.cjs *.mjs *.js 2>/dev/null" % SRC, 60).splitlines() if l.strip())
-    state.update(markers=markers, dist=dist, src=src)
+    # 2026-12-17: the search app's patches (proxy-health, proxy-probe, brave, direct-bing, db-lock) live in its .py files
+    smark = sorted(set(m.rstrip('.') for m in sh("docker exec %s sh -c \"grep -rhoE 'vf-custom:[A-Za-z0-9._-]+' /app/engines/search/app --include=*.py\"" % C, 60).split()))
+    # 2026-12-17: the Remotion infographic patches (timeline cue, heading, early start, chart values) live in its sources,
+    # and the prebundle must match them: a stale one makes every infographic render bundle webpack again.
+    rmark = sorted(set(m.rstrip('.') for m in sh("docker exec %s sh -c \"grep -rhoE 'vf-custom:[A-Za-z0-9._-]+' /app/render/remotion-engine/remotion/src /app/render/remotion-engine/remotion/render.mjs\"" % C, 60).split()))
+    pjs = 'import {computeSourceHash,findPrebundle} from "/app/render/remotion-engine/remotion/bundle-cache.mjs"; const r=findPrebundle({sourceHash:computeSourceHash()}); console.log(r.dir ? "ok" : "stale " + r.reason);'
+    pre = sh("docker exec %s sh -c 'echo %s | base64 -d | timeout 40 node --input-type=module -'" % (C, base64.b64encode(pjs.encode()).decode()), 60)
+    state.update(markers=markers, dist=dist, src=src, smarkers=smark, rmarkers=rmark, prebundle=pre)
     return state, None
 
 state, err = live()
@@ -49,9 +56,9 @@ if err: print("FIX-PRUEFUNG nicht moeglich: " + err); sys.exit(0)
 if "--baseline" in sys.argv:
     need = [n for n in state["names"] if n not in OPTIONAL]
     json.dump({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "globals": need, "checks": sorted(k for k, v in state["checks"].items() if v),
-               "markers": state["markers"], "modules": sorted(state["dist"])}, open(BASE + ".tmp", "w"), indent=1)
+               "markers": state["markers"], "modules": sorted(state["dist"]), "search_markers": state["smarkers"], "render_markers": state["rmarkers"]}, open(BASE + ".tmp", "w"), indent=1)
     os.replace(BASE + ".tmp", BASE)
-    print("Grundlage geschrieben: %d Hooks, %d Pruefungen, %d Bundle-Marken, %d Module" % (len(need), sum(state["checks"].values()), len(state["markers"]), len(state["dist"]))); sys.exit(0)
+    print("Grundlage geschrieben: %d Hooks, %d Pruefungen, %d Bundle-Marken, %d Module, %d Such-Marken, %d Render-Marken" % (len(need), sum(state["checks"].values()), len(state["markers"]), len(state["dist"]), len(state["smarkers"]), len(state["rmarkers"]))); sys.exit(0)
 try: base = json.load(open(BASE))
 except Exception: print("FIX-PRUEFUNG: keine Grundlage (%s --baseline)" % os.path.basename(sys.argv[0])); sys.exit(0)
 missing = []
@@ -60,6 +67,9 @@ missing += [n for n in base.get("globals", []) if n not in have and n not in OPT
 missing += ["Pruefung " + k for k in base.get("checks", []) if not state["checks"].get(k)]
 missing += ["Bundle-Marke " + m.replace("vf-custom:", "") for m in base.get("markers", []) if m not in set(state["markers"])]
 missing += ["Modul fehlt " + m for m in base.get("modules", []) if m not in state["dist"]]
+missing += ["Such-Marke " + m.replace("vf-custom:", "") for m in base.get("search_markers", []) if m not in set(state["smarkers"])]
+missing += ["Render-Marke " + m.replace("vf-custom:", "") for m in base.get("render_markers", []) if m not in set(state["rmarkers"])]
+if state["prebundle"].startswith("stale"): missing.append("Remotion-Bundle passt nicht zu den Quellen (%s)" % state["prebundle"][6:80])
 drift = [m for m in sorted(state["dist"]) if m in state["src"] and state["src"][m] != state["dist"][m] and not m.endswith((".test.cjs", ".test.mjs"))]
 missing += ["Modul weicht von der Build-Quelle ab: " + m for m in drift]
 missing += ["Modul nicht in der Build-Quelle: " + m for m in sorted(state["dist"]) if m not in state["src"]]
@@ -68,5 +78,6 @@ if not state["apimon"]:
     note = " | API-Monitor neu eingespielt (%s)" % r[:40]
 else: note = ""
 if missing: print("FIX FEHLT (%d): %s%s" % (len(missing), "; ".join(missing)[:600], note))
-else: print("FIXES ok: %d Hooks, %d Pruefungen, %d Bundle-Marken, %d Module gleich der Build-Quelle (API laeuft %d min)%s" % (
-    len(base.get("globals", [])), len(base.get("checks", [])), len(base.get("markers", [])), len(state["dist"]), state["up"] // 60, note))
+else: print("FIXES ok: %d Hooks, %d Pruefungen, %d Bundle-Marken, %d Module gleich der Build-Quelle, %d Such-Marken, %d Render-Marken%s (API laeuft %d min)%s" % (
+    len(base.get("globals", [])), len(base.get("checks", [])), len(base.get("markers", [])), len(state["dist"]), len(base.get("search_markers", [])), len(base.get("render_markers", [])),
+    ", Remotion-Bundle frisch" if state["prebundle"] == "ok" else "", state["up"] // 60, note))

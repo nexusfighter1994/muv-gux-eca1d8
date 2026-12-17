@@ -3,7 +3,7 @@
 rechenleistung für den schmalsten taler bekommen").  HOST side service (vf-llm-router.service).
 
 Every POLL seconds it asks the Surplus marketplace for the best current discount of each quality-approved model. A request
-with the URL prefix /min100 can never be served: it answers 404 with "Best estimated discount ... is X%" and costs nothing.
+with the URL prefix /min100 can never be served: it answers 404 with "Best listed discount ... is X%" and costs nothing.
 From list price x (1 - X) x tokens of the step x quality factor / reliability it ranks the models per step and writes a short
 plan to runtime/vf-llm-router.json, which surplus-model-keys v24 asks in front of the first paid leg. If this service stops,
 the plan goes stale after 60 s and VidForge runs its old chain. Switch off: config "enabled": false (effective in seconds).
@@ -49,7 +49,9 @@ def config():
 
 
 def parse_best(text):
-    m = re.search(r"Best estimated discount among the (\d+) offer\(s\)[^.]*? is ([\d.]+)%", text)
+    # 2026-12-17: Surplus changed the wording on 15.12. ~21:30Z ("Best estimated discount" -> "Best listed discount"); the old
+    # pattern matched nothing from then on, the market stayed empty and the plan was off for ~41 h. One optional word now.
+    m = re.search(r"Best (?:[A-Za-z]+ )?discount among the (\d+) offer\(s\)[^.]*? is ([\d.]+)%", text)
     return (float(m.group(2)), int(m.group(1))) if m else None
 
 
