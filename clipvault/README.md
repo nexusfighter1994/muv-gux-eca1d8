@@ -5,6 +5,8 @@ datacenter proxies without cookies. On 2026-12-18 nearly every download began to
 "The current session has been rate-limited by YouTube for up to an hour", then with
 "Sign in to confirm you're not a bot" (player response `LOGIN_REQUIRED`).
 
+**Installing it on another system:** step by step in `CLAUDE-SETUP.md`, section 6d.
+
 ## What we measured
 
 Fresh yt-dlp process per try, no cookies, proxies that had rested for 1.5 h:

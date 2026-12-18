@@ -1,3 +1,4 @@
-# keep ClipVault's download proxies = the ones YouTube's embedded player still accepts
-# Off: touch <clipvault-data volume>/cv-proxy-classify-off
-7,37 * * * * root flock -n /run/cv-proxy-classify.lock sh -c 'docker exec -i aufsetzen-clipvault timeout 1200 python3 - < /opt/aufsetzen/claude-watch/cv-proxy-classify.py >> /var/log/cv-proxy-classify.log 2>&1'
+# 2026-12-18 owner ("ClipVault modden ... meine proxys weiter verwenden"): keep ClipVault's download proxies = the ones YouTube's
+# embedded player still accepts. Off: touch /var/lib/docker/volumes/aufsetzen-apps_clipvault-data/_data/cv-proxy-classify-off
+# 13:50Z: hourly, 12 threads, lowest CPU priority - the half-hourly run with 30 threads halved the downloads while it ran.
+37 * * * * root flock -n /run/cv-proxy-classify.lock sh -c 'docker exec -i -e CV_CLASSIFY_THREADS=12 aufsetzen-clipvault nice -n 19 timeout 2400 python3 - < /opt/aufsetzen/claude-watch/cv-proxy-classify.py >> /var/log/cv-proxy-classify.log 2>&1'

@@ -1,12 +1,12 @@
-# usage: cvmeasure.sh <since ISO Z>
+# usage: [CV_CONTAINER=<name>] cvmeasure.sh <since ISO Z>   (host side; reads the ClipVault container log)
 SINCE="$1"
 date -u +%H:%M:%SZ
-docker logs --since "$SINCE" aufsetzen-clipvault > /tmp/cvm.log 2>&1
+docker logs --since "$SINCE" "${CV_CONTAINER:-aufsetzen-clipvault}" > /tmp/cvm.log 2>&1
 python3 - <<'EOF'
 import re, collections
 cnt = collections.Counter(); last = None; reasons = collections.Counter(); att = collections.Counter()
 for line in open("/tmp/cvm.log", errors="replace"):
-    m = re.match(r"^2026-12-18 (\d\d:\d\d)", line)
+    m = re.match(r"^\d{4}-\d\d-\d\d (\d\d:\d\d)", line)
     if m: last = m.group(1)
     if last is None: continue
     if "POST /api/scrape/youtube-search" in line and "200 OK" in line: cnt[(last, "s")] += 1

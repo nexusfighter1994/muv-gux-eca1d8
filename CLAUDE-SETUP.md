@@ -253,6 +253,71 @@ Copy `server-ops/*` to `/opt/aufsetzen/claude-watch/` (paths are hard-coded ther
 | `night15.py` + `night15.js`, `heapgrow.py` + `apimon-install.js`, `vf-tunnels.sh [--fix]` | by hand | Night check, API memory monitor (install once per API start with a plain evaluate), end-to-end probe of all Home forwards |
 | `fixes-check.py` (baseline `fixes-baseline.json`) | with every `night15.py` run | Are all our fixes present? Compares the running API (hook handles and ten checks), the bundle (`vf-custom:` markers) and every module file (container vs build source) with a baseline and prints `FIXES ok ...` or `FIX FEHLT: ...`; `night15.py` turns the latter into an `ACHTUNG` line, so the next round reports a fix that a restart or an image build lost. After adding or removing a fix: `fixes-check.py --baseline`. It also puts the API monitor back when a restart removed it |
 
+## 6d. ClipVault: getting YouTube downloads past the bot wall (2026-12-18)
+
+Use this when ClipVault's YouTube downloads fail in bulk with `RATE_LIMITED` ("The current session has been
+rate-limited by YouTube for up to an hour") or `ANTI_BOT` ("Sign in to confirm you're not a bot") although the
+proxies have internet. Background, numbers and limits: `clipvault/README.md`. Nothing here needs a secret.
+
+**What it needs (nothing to install inside the image):**
+
+| Need | Our value | Check |
+| --- | --- | --- |
+| ClipVault upstream image | `afflicted9436/sfqwj0atg1`, version 2026.12.13 | `docker image inspect <image> -f '{{json .Config.Labels}}'` |
+| yt-dlp in the container | 2026.12.12 (newest stable on 18.12.) | `docker exec <clipvault> python3 -c "import yt_dlp.version as v; print(v.__version__)"` |
+| deno in the container (ships with the image) | 2.9.9 | `docker exec <clipvault> deno --version` |
+| A pool of HTTP proxies in ClipVault | 1400 datacenter proxies | ClipVault dashboard, Proxies |
+| Host: `cron`, `flock`, `python3`, `docker compose` | | |
+| Spare CPU | about 5 cores at 35 parallel downloads | the embedded client solves a JS challenge per download |
+
+**Steps for Claude, in this order. Ask the owner before step 3: it restarts ClipVault (about 40 s, running downloads fail and are retried by VidForge).**
+
+1. **Measure first, change nothing.** Copy `clipvault/ytmatrix.py` and `clipvault/ytscan.py` into the ClipVault
+   container (`docker cp ... <clipvault>:/tmp/`) and run
+   `docker exec <clipvault> python3 /tmp/ytmatrix.py 6 default,web_embedded,tv,android_vr,mweb,web_safari`.
+   Go on only if `web_embedded` passes on some proxies and the others do not. If the default client passes, you do
+   not need this mod. If nothing passes at all, this mod does not help either: stop and tell the owner.
+2. **Count the clean proxies:** `docker exec <clipvault> python3 /tmp/ytscan.py emb1 all 30 web_embedded`
+   (1400 proxies took 4 minutes; it loads the server while it runs). You need at least ~60 passers.
+3. **Switch the client.** In the compose file of the ClipVault service add to `environment`:
+   `YTDLP_YOUTUBE_PLAYER_CLIENTS: 'web_embedded'` and `YTDLP_YOUTUBE_FALLBACK_PLAYER_CLIENTS: 'tv,android_vr'`.
+   Back the compose file up first. Recreate only ClipVault:
+   `docker compose -p <project> -f <compose file> up -d --no-deps --no-build --pull never clipvault`.
+   It has to be the environment: the dashboard's runtime setting of the same name does not reach the download
+   child processes. Check with `docker exec <clipvault> env | grep YTDLP_YOUTUBE`.
+   A recreate resets everything that lived only in the container (pip upgrades, files in `/tmp`): check the yt-dlp
+   version again and copy the tools back in.
+4. **Sort the proxies.** Copy `clipvault/cv-proxy-classify.py` to the host (we use `/opt/<stack>/claude-watch/`).
+   Dry run: `docker exec -i <clipvault> python3 - --dry < cv-proxy-classify.py`; it prints one line with `clean`,
+   `promoted`, `demoted`. Then run it without `--dry`. It sets ClipVault's own per-proxy field `usage`:
+   `download` for proxies that pass the embedded player, `scrape` for the walled ones (YouTube search still works on
+   them). It deletes and disables nothing.
+5. **Keep it current.** Install `clipvault/cron.d/cv-proxy-classify` in `/etc/cron.d/` (adjust the container name and
+   the script path). Ours runs hourly with 12 threads at `nice 19`; 30 threads every half hour halved the downloads
+   while it ran. Log: `/var/log/cv-proxy-classify.log`. Off switch: create `cv-proxy-classify-off` in the ClipVault
+   data volume.
+6. **Optional, embed-blocked videos.** Copy ClipVault's `app/services/downloader.py` out of the container, run
+   `python3 clipvault/downloader-embed-fallback-patch.py <copy> <patched>` (it stops if upstream changed the
+   anchored lines), test it inside the container with
+   `PYTHONPATH=/app python3 test_embed_fallback_in_container.py <patched>` (7 PASS lines), then mount the patched file
+   read-only over `/app/app/services/downloader.py` in the compose file and recreate ClipVault again.
+7. **Verify with numbers.** `clipvault/cvmeasure.sh <since>` on the host prints ok/failed downloads per minute with the
+   failure reasons. Ours: 0-2 ok per minute before, then 216 ok / 9 failed in the first 10 minutes and 263 / 2 at 20
+   parallel downloads. Raise the caller's parallel downloads in steps and measure each step for 10 minutes.
+
+**Watch afterwards:** the `clean` number in the classifier log. Ours fell from 199 to 127 in two hours under load while
+other proxies came back. If it drops towards the floor (60), lower the parallel downloads. `normal_ok` in the same log
+line shows how many of 60 clean proxies pass yt-dlp's normal clients again; while that is near 0, embed-blocked videos
+(for us mostly Formula One Management) cannot be downloaded.
+
+**After a ClipVault upstream update:** the two environment lines survive in the compose file. Re-run the patch script
+of step 6 on the new `downloader.py` and mount the new result; never mount the old patched file over a new upstream.
+
+**Undo:** restore the compose backup and recreate ClipVault, `UPDATE proxies SET usage='all'` in ClipVault's
+`app.db`, remove the cron file.
+
+---
+
 ## 7. Optional server cron: early cleanup
 
 `server-cron/vf-auto-retention.py` removes exactly what the app's own 24 h sweep removes
@@ -432,3 +497,5 @@ list and private folder path to your setup before the first use.
 - [ ] Build and test in a throwaway container; report results with numbers.
 - [ ] Deploy only after the owner's yes; verify health, hooks and one test video.
 - [ ] Set the runtime knobs one at a time and measure each change.
+- [ ] ClipVault downloads blocked by YouTube (RATE_LIMITED / ANTI_BOT in bulk)? Follow section 6d step by
+      step: measure first, ask before the ClipVault restart.
