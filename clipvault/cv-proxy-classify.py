@@ -30,9 +30,10 @@ def classify_output(ok, text):
     return "other"              # proxy/timeout/unknown: no decision
 
 
-def test_proxy(url, video, timeout=90):
+def test_proxy(url, video, timeout=90, client="web_embedded"):
+    cargs = ["--extractor-args", "youtube:player_client=" + client] if client else []   # None = yt-dlp's normal clients
     cmd = ["yt-dlp", "--proxy", url, "--no-cache-dir", "--no-playlist", "--js-runtimes", "deno", "--remote-components", "ejs:github",
-           "--extractor-args", "youtube:player_client=web_embedded", "-f", "bv*+ba/b", "--simulate", "--socket-timeout", "20", "--retries", "0", video]
+           *cargs, "-f", "bv*+ba/b", "--simulate", "--socket-timeout", "20", "--retries", "0", video]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         return classify_output(p.returncode == 0, (p.stdout or "") + "\n" + (p.stderr or ""))
@@ -93,10 +94,14 @@ def main():
                 w.execute("UPDATE proxies SET usage=? WHERE id IN (%s)" % ",".join("?" * len(chunk)), (usage, *chunk))
         w.commit()
         w.close()
+    # v2: is the normal route coming back? One try with yt-dlp's normal clients on up to 60 clean proxies (log only).
+    sample = random.sample([r for r in todo if new[r[0]] == "download"], min(60, len([r for r in todo if new[r[0]] == "download"])))
+    with cf.ThreadPoolExecutor(max_workers=THREADS) as ex:
+        normal = list(ex.map(lambda r: test_proxy(r[1], random.choice(vids), client=None), sample))
     c = collections.Counter(first.values())
     line = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "tested": len(todo), "leased": len(leased), "first": dict(c),
             "clean": len([i for i in new if (old[i] == "download" and i not in demote) or i in promote]), "promoted": len(promote),
-            "demoted": len(demote), "floor": kept_floor, "dry": DRY, "secs": round(time.time() - t0)}
+            "demoted": len(demote), "normal_ok": "%d/%d" % (normal.count("ok"), len(normal)), "floor": kept_floor, "dry": DRY, "secs": round(time.time() - t0)}
     try:
         json.dump(line, open(STATE, "w"))
     except OSError:

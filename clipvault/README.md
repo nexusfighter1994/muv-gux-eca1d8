@@ -32,6 +32,14 @@ The pass/fail of `web_embedded` is a stable property of the proxy: the 178 passe
 
 Result on the first 10 minutes: 216 downloads ok, 9 failed (96 %), before that 0-2 ok per minute.
 
+## Embed-blocked videos (mod 2)
+
+`downloader-embed-fallback-patch.py` patches ClipVault's `app/services/downloader.py` (anchored edits on upstream 2026.12.13,
+mounted read-only into the container). An embed-blocked video now runs the fallback clients once on the same proxy.
+If that fails too, the original embed error is raised, so the proxy is not blamed for the bot wall of the other clients.
+Test inside the container: `PYTHONPATH=/app python3 test_embed_fallback_in_container.py <patched file>` (7 checks).
+The classifier logs `normal_ok` = how many of 60 clean proxies pass yt-dlp's normal clients, to see when that route recovers.
+
 ## Known gap
 
 Videos whose owner blocks embedding fail with this client ("Playback on other websites has been disabled",
