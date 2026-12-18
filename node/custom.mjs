@@ -155,6 +155,8 @@ if (process.env.VF_SPAWN_PROXY !== '0') { try { spawnProxy.install(); } catch (e
 if (process.env.VF_WARM_PROBE_CHROME !== '0') { try { process.getBuiltinModule('module').createRequire(import.meta.url)('./warm-probe-chrome.cjs').install(); } catch (error) { console.error('[vf-custom] warm-probe-chrome unavailable', error); } }
 // 2026-11-27: offload chunk-fx & all chunk-layers to Home NVENC GPU (live knob /data/runtime/vf-home-gpu-cuts.json).
 try { process.getBuiltinModule('module').createRequire(import.meta.url)('./home-gpu-cuts.cjs').install(); } catch (error) { console.error('[vf-custom] home-gpu-cuts unavailable', error); }
+// 2026-12-18: GOP-splice runs of NVENC base chunks go to the Home GPU encoder, so the stock splice matches (live knob /data/runtime/vf-home-gop-run.json; splice switch /data/runtime/vf-gop-preflight.off).
+try { process.getBuiltinModule('module').createRequire(import.meta.url)('./home-gop-run.cjs').install(); } catch (error) { console.error('[vf-custom] home-gop-run unavailable', error); }
 // 2026-11-28: optimize VPS-local FFmpeg spawns underneath home-gpu-cuts (live knob /data/runtime/vf-ffmpeg-boost.json).
 if (process.env.VF_FFMPEG_BOOST !== '0') { try { process.getBuiltinModule('module').createRequire(import.meta.url)('./vf-ffmpeg-boost.cjs').install(); } catch (error) { console.error('[vf-custom] vf-ffmpeg-boost unavailable', error); } }
 // 2026-11-28: WAL-safe SQLite pragmas + checkpoint heartbeat throttle + short app_settings read cache.
