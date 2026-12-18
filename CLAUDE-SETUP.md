@@ -318,6 +318,37 @@ of step 6 on the new `downloader.py` and mount the new result; never mount the o
 
 ---
 
+## 6e. Home upload is the limit: smaller GPU results and the GOP splice (2026-12-18)
+
+What we measured: with a Home PC on a ~85 Mbit/s upload line, the Home ffmpeg jobs are limited by sending results back,
+not by CPU or GPU slots (render 3.7 s, return 5.7 s per job). 7 % of the jobs (whole-chunk re-encodes for overlays and
+fx bakes, ~34 MB each) were 61 % of the returned bytes. Three changes, all measured against a lossless reference:
+
+| Change | Where | Effect | Back |
+|---|---|---|---|
+| NVENC QP 18 -> 20 for Home ffmpeg jobs | Home: `ffmpeg/pc_nvenc_high.py` accepts 14..20 (marker `vf-custom:nvenc-qp-max20-v1`), value in `ffmpeg/runtime/nvenc-qp.json` | files 24-34 % smaller, SSIM 0.9948-0.9962 (libx264 veryfast crf 18: 0.9952-0.9960) | set `"qp": 18` in the JSON, live |
+| Camera clips (still + camera path) QP 14 -> 18 | Home: `native-camera/camera_worker.py` (marker `vf-custom:camera-qp18-v1`); its sha256 in `native-camera/runtime.json` must be changed in the same step, `bridge.mjs` checks it before every job | files 43-55 % smaller, SSIM 0.9937-0.9954 -> 0.9915-0.9933, no visible difference in 1:1 crops | copy both files back together |
+| GOP splice over the Home GPU | Server: `node/home-gop-run.cjs` (loaded by `custom.mjs` after `home-gpu-cuts.cjs`) | only the touched 2-s GOPs are re-encoded (2.9 MB instead of 31 MB in our test), the rest is stream-copied | remove `/data/runtime/vf-gop-preflight.off` |
+
+How the splice works: the stock code re-encodes only the GOPs an overlay touches, but it requires byte-identical SPS/PPS
+between the base chunk and each re-encoded run. Base chunks come from the Home NVENC encoder, the runs were encoded by the
+local libx264, so the splice never matched (`node/gop-preflight.cjs` skips those tries). `home-gop-run.cjs` sends a run
+(`gop-splice-*/runNNN.mp4`) whose source part has a known NVENC header to the Home GPU through the existing GPU-only CLI
+(`fflow/pc_node_media_cli.py`, recipe `chunk-fx` / `chunk-layers`). The stock checks stay as the safety net (extradata
+equality, untouched packets, decode across the joins). If the Home GPU cannot deliver, the run exits 1 and the whole
+chunk is re-encoded as before. libx264 base chunks keep the native path.
+
+Steps for another system:
+1. Measure first: `server-ops`-style timing from `vf-home-offload-timing.jsonl` (render vs download seconds, bytes by job size). If the return path is not the limit, skip this section.
+2. Check that an NVENC run matches your base chunks: `ffprobe -show_streams -show_data` on a base chunk and on a run encoded with your NVENC settings; the `extradata` text must be identical. Put the sha256 of that text into `NVENC_EXTRADATA` in `home-gop-run.cjs` and into `gop-preflight.cjs` if your encoder build differs from ours (Lavc60.31.102 / Lavc61.19.101).
+3. Copy `node/home-gop-run.cjs` next to the other modules, add the loader line to `custom.mjs` (see our file), run `node --test tests/home-gop-run.test.cjs`.
+4. Knob `/data/runtime/vf-home-gop-run.json` (`{"enabled": true, "maxConcurrent": 6, "cliTimeoutMs": 300000, "waitMs": 20000}`), then create `/data/runtime/vf-gop-preflight.off` to let the splice run.
+5. Watch the log for `re-encoded only the touched GOPs` against `GOP splice not used`, and `globalThis.__vfHomeGopRun.stats` (gpu / failed / native). Our first 9 minutes: 57 chunks spliced, 2 fell back (Home GPU busy), 101 runs at 17 s average instead of 67 s per whole chunk.
+
+Lesson from the same day: restarting the Home ffmpeg worker sends its in-flight jobs back to the server as local ffmpeg.
+On a server with little free RAM this ended in a kernel OOM that killed the API 34 minutes later. Check free RAM and
+the number of local ffmpeg processes before you restart the Home worker, and watch them for half an hour after.
+
 ## 7. Optional server cron: early cleanup
 
 `server-cron/vf-auto-retention.py` removes exactly what the app's own 24 h sweep removes
