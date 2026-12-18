@@ -1,0 +1,3 @@
+# keep ClipVault's download proxies = the ones YouTube's embedded player still accepts
+# Off: touch <clipvault-data volume>/cv-proxy-classify-off
+7,37 * * * * root flock -n /run/cv-proxy-classify.lock sh -c 'docker exec -i aufsetzen-clipvault timeout 1200 python3 - < /opt/aufsetzen/claude-watch/cv-proxy-classify.py >> /var/log/cv-proxy-classify.log 2>&1'

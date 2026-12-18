@@ -8,7 +8,7 @@
 const fs = require('node:fs');
 const { AsyncLocalStorage } = require('node:async_hooks');
 
-const VERSION = 'surplus-model-keys-v25g';
+const VERSION = 'surplus-model-keys-v25h';
 const FILE = '/data/runtime/surplus-deepseek-key';
 const MODELS = new Set(['deepseek-v4.1-flash']);
 const KEY = /^inf_[A-Za-z0-9]{16,128}$/;
@@ -144,6 +144,57 @@ function installFreepiAdHeader(target = globalThis) {
   if (typeof target?.fetch !== 'function' || target.fetch.__vfFreepiAdHeader) return false;
   target.fetch = withFreepiAdHeader(target.fetch);
   freepiHeaderStats.installedAt = new Date().toISOString();
+  return true;
+}
+// v25h (2026-12-18, owner 07.12.: "der key soll nicht 60sek uebersprungen werden bei 404 denn er kann 1 sek spaeter nen seller
+// haben"): since 18.12. ~07:10Z Surplus answers a dry market with HTTP 503 "no_healthy_sellers" ("No available sellers for model
+// ... offer(s) below your minimum ... discount"); before it was mostly 404 "minimum_discount_not_met". The native breaker counts
+// every 5xx: 5 within 30 s close surplus::<model> for 60 s, doubled up to 5 min while the probe misses again (100 opens on
+// 18.12. 07:10-08:08Z) - the 60 s skip the owner ruled out. The same miss as a 404 is not counted, so a Surplus 503 whose body is
+// a market miss goes on as 404 with the same body (isMarketMiss and every hand-over read the body). Any other 503 is untouched.
+// Off without a restart: /data/runtime/vf-surplus-market-status.json {"enabled": false}.
+const MARKET_STATUS_KNOB = '/data/runtime/vf-surplus-market-status.json';
+const marketStatusStats = { version: VERSION, installedAt: null, seen: 0, rewritten: 0, kept: 0, errors: 0, lastAt: null, lastError: null };
+function marketStatusEnabled(file = MARKET_STATUS_KNOB) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8'))?.enabled !== false; } catch { return true; }
+}
+function isSurplusUrl(input) {
+  try {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url;
+    return /(^|\.)surplusintelligence\.ai$/i.test(new URL(String(url)).hostname);
+  } catch { return false; }
+}
+function withMarketMissStatus(fetchFn, { enabled = marketStatusEnabled, stats = marketStatusStats } = {}) {
+  if (typeof fetchFn !== 'function') throw new TypeError('fetch must be a function');
+  if (fetchFn.__vfMarketMissStatus) return fetchFn;
+  async function vfMarketMissFetch(input, init) {
+    const res = await Reflect.apply(fetchFn, this, arguments);
+    if (res?.status !== 503 || !isSurplusUrl(input)) return res;
+    stats.seen++;
+    if (!enabled()) { stats.kept++; return res; }
+    // the body is read once (no clone left unread, so the connection goes back to the pool) and handed on in a new Response
+    let body;
+    try { body = await res.text(); } catch (e) { stats.errors++; stats.lastError = String(e?.message || e).slice(0, 120); throw e; }
+    const headers = new Headers(res.headers);
+    headers.delete('content-length');
+    headers.delete('content-encoding');
+    if (!isMarketMiss({ detail: { body } })) {
+      stats.kept++;
+      return new Response(body, { status: res.status, statusText: res.statusText, headers });
+    }
+    stats.rewritten++;
+    stats.lastAt = new Date().toISOString();
+    return new Response(body, { status: 404, statusText: 'Not Found', headers });
+  }
+  vfMarketMissFetch.__vfMarketMissStatus = VERSION;
+  vfMarketMissFetch.original = fetchFn;
+  return vfMarketMissFetch;
+}
+function installMarketMissStatus(target = globalThis) {
+  if (typeof target?.fetch !== 'function' || target.fetch.__vfMarketMissStatus || target.__vfSurplusMarketStatus) return false;
+  target.fetch = withMarketMissStatus(target.fetch);
+  marketStatusStats.installedAt = new Date().toISOString();
+  target.__vfSurplusMarketStatus = marketStatusStats;
   return true;
 }
 // v22 (2026-12-09, owner: "Freemodel.in ... gratis modelle ... zwar nur 1 mio tokens aber gratis is gratis"): FreeModel's free
@@ -532,6 +583,7 @@ function traceEnd(rec, error, sync = false) {
 function wrapSurplusRequest(original, { readKey = createKeyReader(), readThird = null, readExtra = null, scope = keyScope } = {}) {
   if (typeof original !== 'function') throw new TypeError('original must be a function');
   try { installFreepiAdHeader(); } catch { /* v21: best effort; without it Freepi may add a sponsored line */ }
+  try { installMarketMissStatus(); } catch { /* v25h: best effort; without it a dry market may trip the native breaker */ }
   if (original.__vfSurplusModelKeys === VERSION) return original;
   if (original.__vfSurplusModelKeys && typeof original.original === 'function') original = original.original;
   const stats = { version: VERSION, routed: 0, configuredRound: 0, missingKey: 0, ds1017: 0, third: 0, fourth: 0, fifth: 0 };
@@ -908,4 +960,5 @@ module.exports = { wrapSurplusRequest, wrapAttempt, withConfiguredKeyRound, with
   THIRD, THIRD_FILE, THIRD_KNOB, THIRD_DEFAULTS, SWAP, SWAP_KINDS, SWAP_MODELS, SWAP_KEYS, SWAP_DEFAULTS, readSwapKnob, swapStats, hasVideoInput,
   isTooLarge, shrinkImageMessages, OPENFERENCE, OPENFERENCE_KEY, RUNCRATE, TOKENHARBOR, CP_HYDROGEN, CP_GEMINI38, NUMES_FLASH, NUMES_ERGO, VULTR, VULTR_PAID, CHEAPLLM, toEndpoint, quotaSkipMs,
   FREEPI, FREEPI_HOST, withFreepiAdHeader, installFreepiAdHeader, freepiHeaderStats, FREEMODEL, LLMTR, MUNITO, APINEX, BEATAPI, EXPERIENTIAL, ZRO,
-  ROUTER, ROUTER_URL, SMART_FIRST, FREE_FIRST, createRouterReader, smartAsks, routerStats, noteAsk };
+  ROUTER, ROUTER_URL, SMART_FIRST, FREE_FIRST, createRouterReader, smartAsks, routerStats, noteAsk,
+  MARKET_STATUS_KNOB, marketStatusStats, marketStatusEnabled, isSurplusUrl, withMarketMissStatus, installMarketMissStatus };

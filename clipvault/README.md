@@ -1,0 +1,54 @@
+# ClipVault: getting past YouTube's bot wall with datacenter proxies
+
+State 2026-12-18. ClipVault (upstream 2026.12.13, yt-dlp 2026.12.12) downloads YouTube clips through a pool of
+datacenter proxies without cookies. On 2026-12-18 nearly every download began to fail, first with
+"The current session has been rate-limited by YouTube for up to an hour", then with
+"Sign in to confirm you're not a bot" (player response `LOGIN_REQUIRED`).
+
+## What we measured
+
+Fresh yt-dlp process per try, no cookies, proxies that had rested for 1.5 h:
+
+| Setting | Result |
+| --- | --- |
+| default clients (tv_samsung + visionos), web_safari, mweb, tv, tv_simply, android_vr, ios, android, web | 0 of 6 each |
+| `--impersonate chrome/safari`, `player_skip`, bgutil PO-token server | no change (the token server is never asked) |
+| no proxy, server IP | walled too |
+| **`web_embedded`** | **178 of 1400 proxies pass** |
+
+The pass/fail of `web_embedded` is a stable property of the proxy: the 178 passers gave 520 of 534 on a retest,
+150 failers gave 2 of 300. On the passers the default client still fails (8 of 178).
+
+## The fix (no ClipVault code change)
+
+1. **Client:** environment of the ClipVault container
+   `YTDLP_YOUTUBE_PLAYER_CLIENTS=web_embedded` and `YTDLP_YOUTUBE_FALLBACK_PLAYER_CLIENTS=tv,android_vr`.
+   It has to be the environment: download child processes read their config from it, not from the runtime settings table.
+2. **Proxies:** ClipVault's own per-proxy field `usage`. Proxies that pass the embedded player get `download`,
+   walled ones get `scrape` (YouTube search still works on them). Nothing is deleted or switched off.
+3. **Keep it current:** `cv-proxy-classify.py` re-tests every active proxy (one `--simulate` try with `web_embedded`),
+   promotes passers, demotes a clean proxy only after two walls in a row, and never demotes below 60 clean proxies.
+   Cron example in `cron.d/`. Off switch: `cv-proxy-classify-off` in the ClipVault data volume.
+
+Result on the first 10 minutes: 216 downloads ok, 9 failed (96 %), before that 0-2 ok per minute.
+
+## Known gap
+
+Videos whose owner blocks embedding fail with this client ("Playback on other websites has been disabled",
+"contains content from Formula One Management"). That was 4-9 % of our tasks.
+
+## Tools (run inside the ClipVault container)
+
+| File | Use |
+| --- | --- |
+| `ytmatrix.py <n> <variants>` | client matrix: n rested proxies per variant |
+| `ytscan.py <tag> <count\|all\|@file> <threads> <client> [repeat]` | pass/fail per proxy for one client |
+| `cvtest.py` | plain internet test of the proxies (same targets as ClipVault's test button) |
+| `cvmeasure.sh <since>` | host side: ok/failed downloads per minute with reasons from the ClipVault log |
+| `cv-proxy-classify.py [--dry]` | the classifier, tests in `tests/test_cv_proxy_classify.py` |
+
+None of the tools prints a proxy URL.
+
+## Undo
+
+Remove the two environment lines and recreate the container, `UPDATE proxies SET usage='all'`, remove the cron file.
