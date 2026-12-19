@@ -62,3 +62,13 @@ None of the tools prints a proxy URL.
 ## Undo
 
 Remove the two environment lines and recreate the container, `UPDATE proxies SET usage='all'`, remove the cron file.
+
+## downloader-hq-cut-threads-patch.py (19.12.2026, owner OK "Encoder auf 4 ok!")
+
+- Mod `clipvault-hq-cut-threads-v1`: `-threads 4` for the `hq_cut` libx264 encodes (both uses of `HQ_CUT_FFMPEG_OUTPUT_ARGS`).
+- Why: one 1080p60 job ran ~84 threads and held ~1.1 GB; 35 parallel downloads took ClipVault to 17.5 GB (two kernel OOMs on 18.12.).
+- Measured (1080p60 sample, two rounds): peak 1091 MB -> 672 MB, CPU seconds and output size unchanged, a single job takes about twice as long.
+- Knob: file `/app/data/cv-hq-cut-threads` (read by each download child), else env `CLIPVAULT_HQ_CUT_THREADS`, else 4; `0` = no limit.
+- Install: `python3 downloader-hq-cut-threads-patch.py /opt/aufsetzen/clipvault-update-20261213/live/downloader.py` (in place, no restart; `--check` shows the state).
+- Undo: knob file with `0`, or copy `downloader.py.before-hq-cut-threads-20261219` back IN PLACE (`cat backup > downloader.py`, the file is a single-file bind mount).
+- After a ClipVault upstream update: run it again on the new downloader.py together with the embed-fallback patch.

@@ -31,7 +31,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "v25d"
+VERSION = "v25e"
 
 
 def env_int(name, default):
@@ -53,6 +53,13 @@ CLI = env_int("VF_API_CLI_NICE", -10)
 SHUTTLE = env_int("VF_SHUTTLE_NICE", -15)  # v25d 2026-12-02 (owner: "Ja home pc soll wieder arbeit bekommen"): the Home pool
 # workers waited 73-89 % of their CPU demand at nice -10 (server CPU pressure 78 %), the Home PC sat at 3 % CPU with all slots "full".
 LOG = os.environ.get("VF_API_PRIORITY_LOG", "/var/log/vf-api-priority.log")
+# v25e 2026-12-19: OOM guard. Two global kernel OOMs on 18.12. (19:36Z killed the API = unplanned restart, 23:55Z
+# killed a search python); the memory came from ClipVault download encoders (~1.1 GB each, container peak 17.5 GB).
+# The API main process gets oom_score_adj OOM_API so the kernel picks another victim; children inherit the value
+# at fork, so every other process of the VidForge container seen with it is put back to 0 once. Off: touch OOM_OFF (then set the API's
+# /proc/<pid>/oom_score_adj back to 0 by hand).
+OOM_API = env_int("VF_API_OOM_ADJ", -900)
+OOM_OFF = "/opt/aufsetzen/claude-watch/vf-api-oomguard.off"
 CONTAINER = "aufsetzen-vidforge"
 
 RX_API = re.compile(r"node(\.real)? (--[^ ]+ )*dist/index\.mjs")
@@ -140,6 +147,51 @@ class Proc:
 
     def __init__(self, pid, ppid, sid, nice, comm, start):
         self.pid, self.ppid, self.sid, self.nice, self.comm, self.start = pid, ppid, sid, nice, comm, start
+
+
+def read_adj(pid):
+    try:
+        with open("/proc/%d/oom_score_adj" % pid) as fh:
+            return int(fh.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def write_adj(pid, value):
+    try:
+        with open("/proc/%d/oom_score_adj" % pid, "w") as fh:
+            fh.write(str(value))
+        return True
+    except OSError:
+        return False
+
+
+class OomGuard:
+    def __init__(self):
+        self.checked = {}   # pid -> start time of processes already looked at
+        self.reset = 0
+
+    def run(self, watcher):
+        """Returns the log lines of this pass."""
+        lines = []
+        api = watcher.np
+        if watcher.dry or not api or os.path.exists(OOM_OFF):
+            return lines
+        if read_adj(api) != OOM_API and write_adj(api, OOM_API):
+            lines.append("%s oom guard: api pid %d oom_score_adj -> %d" % (VERSION, api, OOM_API))
+        procs = watcher.procs
+        for pid, p in procs.items():
+            if pid == api or self.checked.get(pid) == p.start:
+                continue
+            self.checked[pid] = p.start
+            # only inside the VidForge container: host services such as dbus carry the same value on purpose
+            if read_adj(pid) == OOM_API and watcher.in_container(p) and write_adj(pid, 0):
+                self.reset += 1
+                if self.reset <= 5 or self.reset % 1000 == 0:
+                    lines.append("%s oom guard: %s pid %d inherited %d -> 0 (%d so far)" % (VERSION, p.comm, pid, OOM_API, self.reset))
+        if len(self.checked) > 2 * len(procs) + 500:
+            self.checked = {pid: start for pid, start in self.checked.items() if pid in procs}
+        return lines
 
 
 def read_stat(path):
@@ -461,6 +513,7 @@ def main(argv):
         rest = [a for a in argv[argv.index("--dry") + 1:] if not a.startswith("-")]
         seconds = float(rest[0]) if rest else 60.0
     watcher = Watcher(dry=dry)
+    guard = OomGuard()
     if not dry:
         log("vf-api-priority %s started (autogroup nice %d, api main nice %d, api helper threads nice %d, session children nice %d, final nice %d, audio nice %d)" % (
             VERSION, AG, MAIN, HELPER, CHILD, FINAL, AUDIO))
@@ -472,6 +525,8 @@ def main(argv):
         t0 = time.time()
         try:
             watcher.run_pass()
+            for line in guard.run(watcher):
+                log(line)
         except Exception as error:      # one bad pass must not stop the service
             if time.time() - last_error > 60:
                 last_error = time.time()

@@ -242,7 +242,7 @@ Copy `server-ops/*` to `/opt/aufsetzen/claude-watch/` (paths are hard-coded ther
 | `vf-auto-retention.py` (`server-cron/`) | every 15 min | Deletes finished outputs after the retention days |
 | `vf-auto-retry.py` | every 10 min | Re-queues failed videos, at most 3 times |
 | `vf-recent-guard.py` | every minute | Safety net for the short RAM-gate window of `vf-real-headroom.json` |
-| `vf-search-guard.py` + `search-flush.py`, `search-flush-restart.sh` | every 2 min | Watches the image search app: repairs a damaged DB, ends backlog spirals, restarts only the search app |
+| `vf-search-guard.py` + `search-flush.py`, `search-flush-restart.sh`, `search-db-fresh.sh`, `search-resync.py`, `set-search-workers.sh`, `rp/set-route-run.sh` | every 2 min | Watches the image search app: repairs a damaged DB, ends backlog spirals, restarts only the search app, keeps its event-loop thread real-time (section 6f) |
 | `vf-siglip-guard.py` | every 2 min | Keeps the Home SigLIP queue moving (candidate cap) |
 | `vf-inputs-retention.py` + `vidforge-tmp-cleanup` | every 30 min | Age limits for FFlow inputs and temp folders that follow the videos in flight |
 | `vf-api-priority.sh` / `vf-api-priority.py` | service (`systemd-run`) | Nice levels: API -20, Home CLIs -10, render/validate -5, safe-join encodes -15 |
@@ -348,6 +348,66 @@ Steps for another system:
 Lesson from the same day: restarting the Home ffmpeg worker sends its in-flight jobs back to the server as local ffmpeg.
 On a server with little free RAM this ended in a kernel OOM that killed the API 34 minutes later. Check free RAM and
 the number of local ffmpeg processes before you restart the Home worker, and watch them for half an hour after.
+
+## 6f. Image search: backlogs ended by a real-time event loop (2026-12-19)
+
+The image search app (uvicorn `app.main:app` on port 8093 inside the VidForge container, SearXNG behind it) has ONE
+event-loop thread. Every task start, every database write and every answer to the API goes through it. On a server
+whose cores are all busy this thread does not get a CPU often enough, and the search falls behind although its
+workers, proxies and engines are fine.
+
+What it looked like (three backlogs in one night, 30 search workers, 16 cores at load 80-90):
+
+| Sign | Value |
+|---|---|
+| Waiting search tasks | 190-600, oldest 700-1650 s |
+| Tasks with images per 10 min | 78-99 (normal ~300) |
+| Failed tasks, dead proxies | 0, unchanged |
+| Event-loop thread per 12 s | ran 2.3-3.8 s, waited for a CPU 3.4-5.7 s |
+| What the videos got | segments "ohne Webbild" (the API polls a search task for at most 1200 s, then takes an AI still or a card) |
+
+What did NOT help: nice -10 or -20 on all threads of the app (A/B, two rounds, wait time unchanged; the contention is
+between containers, both cgroups have the same cpu.weight), more search workers, a restart (the backlog comes back with
+the next burst).
+
+The fix: the guard keeps only the event-loop thread (the main thread, tid = pid) at `SCHED_RR` priority 1 with
+`SCHED_RESET_ON_FORK`. A/B on that thread, two rounds: normal scheduling ran 3.8 s / waited 3.4 s per 12 s, real-time
+ran 5.1 s / waited 0.02 s. Result: 523-634 tasks with images per 10 min, queue 0 twelve minutes later, no backlog since.
+
+| File | What it is |
+|---|---|
+| `server-ops/vf-search-guard.py` | the guard (cron every 2 min). Real-time part: `thread_policies()`, `realtime_plan()`, `apply_realtime()`; log field `rt rr` |
+| `server-ops/test_vf_search_guard.py` | 31 tests (`python3 -m unittest test_vf_search_guard`) |
+| `server-ops/search-flush.py`, `search-flush-restart.sh` | sets waiting tasks to `expired` (nothing removed); with restart of the search app only |
+| `server-ops/search-db-fresh.sh`, `search-resync.py`, `set-search-workers.sh`, `rp/set-route-run.sh` + `rp/set-route.js`, `rp/evp.mjs` | helpers the guard calls: fresh database after damage, proxy sync, worker count through the app's own settings handler (plain Runtime evaluate) |
+| `server-ops/thr.py <pid> <seconds>` | run time and CPU wait per thread from `/proc/<pid>/task/*/schedstat`; this is the measurement above |
+| `server-ops/sp-after.py <min>`, `sp-leases.py <min>` | what the search delivered and how the proxies did in the last minutes |
+
+Steps for another system:
+1. Measure first. `python3 thr.py <pid of the uvicorn process> 12` while tasks are waiting. Only when the main thread
+   waits for a CPU for seconds is this your problem. If it waits little, look at proxies and engines instead.
+2. Copy the files of the table to `/opt/aufsetzen/claude-watch/` (`rp/*` into `claude-watch/rp/`), the cron file
+   `server-ops/cron.d/vf-search-guard` to `/etc/cron.d/`. The guard runs as root on the host and finds the app by its
+   command line; adjust the container name `aufsetzen-vidforge` if yours differs.
+3. Run `python3 vf-search-guard.py --once`, then `--report`. The line must end with `rt rr`.
+4. Check: `chrt -p <pid>` shows `SCHED_RR|SCHED_RESET_ON_FORK` priority 1, and
+   `ps -L -o tid,cls,rtprio,ni,comm -p <pid>` shows `RR` for exactly one thread.
+5. Watch `/var/log/vf-search-guard.log` for an hour: waiting stays near 0, "with images" goes up.
+
+Off: `touch /opt/aufsetzen/claude-watch/vf-search-guard-rt.off` (the next run puts the thread back to normal).
+The setting is lost with every start of the search app; the guard sets it again within 2 minutes.
+
+Lessons:
+- **Never use `chrt -r -p 1 <pid>` without reset-on-fork.** Every thread the main thread starts inherits real-time.
+  We had 37 real-time worker threads within minutes. The guard therefore puts every other real-time thread of the app
+  back to normal on each run.
+- Priority 1 is enough. The thread only has to win against normal threads, and it sleeps most of the time.
+- Threads started by a real-time main thread come up at nice 0, so the guard logs `action nice 0 -> -10` on most
+  runs. Harmless.
+- When a backlog is already there and `/health` still answers, a flush without restart is enough
+  (`search-flush.py` with a cutoff of now minus 300 s): the workers skip expired tasks.
+- A round two hours later sees nothing: the container log keeps about an hour and the images table is emptied after
+  pickup. Measure while it happens.
 
 ## 7. Optional server cron: early cleanup
 
@@ -528,5 +588,7 @@ list and private folder path to your setup before the first use.
 - [ ] Build and test in a throwaway container; report results with numbers.
 - [ ] Deploy only after the owner's yes; verify health, hooks and one test video.
 - [ ] Set the runtime knobs one at a time and measure each change.
+- [ ] Image search falls behind (many waiting tasks, few with images, no failures)? Measure the event-loop thread
+      with `server-ops/thr.py` and follow section 6f.
 - [ ] ClipVault downloads blocked by YouTube (RATE_LIMITED / ANTI_BOT in bulk)? Follow section 6d step by
       step: measure first, ask before the ClipVault restart.

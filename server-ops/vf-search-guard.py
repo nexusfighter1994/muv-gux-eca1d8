@@ -21,6 +21,12 @@ It repairs only what is known, safe and lost on every restart of the search app:
             renders and encodes (nice -5 to -20): on 09.12.2026 it ran 1.1 s and waited 5.6 s of every
             10 s, its database writes fell 18 minutes behind and every image search timed out
             (18:42-19:10Z) -> every thread of the app is set to nice -10
+  realtime  nice alone was not enough: on 19.12.2026 the event-loop thread still waited 3.4 s of every 12 s at
+            nice -10 and at -20 (three backlogs that night, 250 segments without a web image). As round-robin
+            real-time thread (priority 1) it waited 0.02 s and did 35 % more work (A/B, two rounds each). Only
+            the main thread gets it, with reset-on-fork: threads it starts must stay normal (without the flag
+            37 worker threads inherited it within minutes). Any other real-time thread of the app is put back.
+            Off: touch vf-search-guard-rt.off (the guard then puts the main thread back as well)
   hung      /health unanswered in 4 runs in a row -> TERM (the supervisor starts it again), at most once
             per 30 minutes. When the same process is still there at the next run it is KILLed: on
             09.12.2026 the app closed its port after the TERM and then stayed alive without one
@@ -64,6 +70,9 @@ WINDOW_MIN = 10
 NOFILE = 65536
 APP_DEFAULT_WORKERS = 3
 NICE = -10            # every thread of the search app (see "priority" above)
+RT_PRIO = 1           # round-robin real-time priority of the event-loop thread only (see "realtime" above)
+RT_OFF = BASE + "/vf-search-guard-rt.off"
+RT_POLICIES = (1, 2)  # SCHED_FIFO, SCHED_RR as /proc/<pid>/task/<tid>/stat shows them
 KILL_AFTER_S = 60     # a process that is still there this long after the guard's TERM is KILLed
 FLUSH_SCRIPT = BASE + "/search-flush-restart.sh"
 FLUSH_GAP_S = 1800
@@ -116,6 +125,58 @@ def worst_nice(pid, root="/proc"):
             continue
         worst = value if worst is None else max(worst, value)
     return worst
+
+
+def thread_policies(pid, root="/proc"):
+    """{tid: scheduling policy number} of every thread of the process (0 = normal, 1 = FIFO, 2 = round robin)."""
+    found = {}
+    try:
+        threads = os.listdir(f"{root}/{pid}/task")
+    except OSError:
+        return found
+    for tid in threads:
+        try:
+            with open(f"{root}/{pid}/task/{tid}/stat", encoding="utf-8") as handle:
+                found[int(tid)] = int(handle.read().rsplit(")", 1)[1].split()[38])
+        except (OSError, ValueError, IndexError):
+            continue
+    return found
+
+
+def realtime_plan(pid, policies, off):
+    """What to change: (main thread to real-time?, main thread back to normal?, other threads to put back). Pure."""
+    if pid not in policies:
+        return False, False, []
+    main_rt = policies[pid] in RT_POLICIES
+    strays = sorted(tid for tid, policy in policies.items() if tid != pid and policy in RT_POLICIES)
+    return (not main_rt and not off), (main_rt and off), strays
+
+
+def apply_realtime(pid, plan):
+    """Carries out realtime_plan(). Returns the action texts."""
+    to_rt, to_normal, strays = plan
+    done = []
+    back = 0
+    for tid in strays:
+        try:
+            os.sched_setscheduler(tid, os.SCHED_OTHER, os.sched_param(0))
+            os.setpriority(os.PRIO_PROCESS, tid, NICE)
+            back += 1
+        except OSError:
+            pass
+    if strays:
+        done.append(f"{back} of {len(strays)} stray real-time threads back to normal")
+    try:
+        if to_rt:
+            os.sched_setscheduler(pid, os.SCHED_RR | os.SCHED_RESET_ON_FORK, os.sched_param(RT_PRIO))
+            done.append(f"event loop -> real-time rr {RT_PRIO}")
+        elif to_normal:
+            os.sched_setscheduler(pid, os.SCHED_OTHER, os.sched_param(0))
+            os.setpriority(os.PRIO_PROCESS, pid, NICE)
+            done.append("event loop back to normal (rt off file)")
+    except OSError as error:
+        done.append(f"real-time change failed: {str(error)[:60]}")
+    return done
 
 
 def set_nice(pid, value=NICE):
@@ -376,6 +437,9 @@ def main():
         if pid and nice is not None and nice > NICE:
             done = set_nice(pid)
             actions.append(f"nice {nice} -> {NICE} ({done} threads)" if done else f"nice fix failed (still {nice})")
+        # realtime: the event-loop thread only; lost on every start of the search app as well.
+        if pid:
+            actions.extend(apply_realtime(pid, realtime_plan(pid, thread_policies(pid), os.path.exists(RT_OFF))))
         # workers: the app default after a start that the API did not see.
         configured = int((app or {}).get("configured_concurrency") or 0)
         if app and limit and configured <= APP_DEFAULT_WORKERS < limit:
@@ -426,7 +490,8 @@ def main():
         f"10 min: {counts['images']} with images, {counts['failed']} failed, {counts['stuck']} stuck | waiting {counts['queued']}"
         f" (oldest {counts['oldest_s']} s) | proxies dead {counts['dead_proxies']}/{counts['proxies']}")
     workers = "health -" if app is None else f"workers {app.get('workers')}/{app.get('configured_concurrency')} (setting {limit})"
-    line = f"{stamp(now)} {summary} | {numbers} | {workers} | nofile {soft} | nice {nice}"
+    rt = "-" if not pid else ("rr" if thread_policies(pid).get(pid) in RT_POLICIES else "off")
+    line = f"{stamp(now)} {summary} | {numbers} | {workers} | nofile {soft} | nice {nice} | rt {rt}"
     for action in actions:
         line += f" | action {action}"
     changed = summary != state.get("last_summary")
