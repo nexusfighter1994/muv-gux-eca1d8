@@ -11,7 +11,7 @@ const ids = legs => legs.map(l => l.surplusKey || l.provider);
 
 test('v25: free plans run before the first paid key; Apinex never sees images', () => {
   const o = { has: id => HAVE.includes(id), settings: defaults };
-  assert.deepEqual(ids(M.withExtraKeyLegs([luna], o)), ['numesflash', 'experiential', 'munito', 'zro', 'beatapi', 'apinex', 'freepi', 'ds1017', 'third', 'fourth', 'fifth', 'surplus']);
+  assert.deepEqual(ids(M.withExtraKeyLegs([luna], o)), ['experiential', 'munito', 'numesflash', 'zro', 'beatapi', 'apinex', 'freepi', 'ds1017', 'third', 'fourth', 'fifth', 'surplus']);
   assert.deepEqual(ids(M.withExtraKeyLegs([deep], { ...o, pipeline: 'vision' })), ['experiential', 'munito', 'zro', 'beatapi', 'freepi', 'ds1017', 'third', 'fourth', 'fifth', 'surplus']);
   assert.equal(M.withExtraKeyLegs([luna], o).find(l => l.surplusSmart).surplusKey, 'ds1017', 'the price plan stays on the first paid key');
 });
@@ -77,4 +77,35 @@ test('v25g: knob skipKinds keeps big steps off a leg without a request', async (
   assert.equal((M.extraStats.freepi.kindSkips || 0) - before, 1);
   const k = v => M.readExtraKnob('x', () => JSON.stringify({ skipKinds: v }), { ...M.EXTRA_DEFAULTS }).skipKinds;
   assert.deepEqual(k(['a', 'b']), ['a', 'b']); assert.equal(k('a'), undefined); assert.equal(k(['a', 3]), undefined);
+});
+
+test('v25i: Tenstorrent 1017 runs after Munito on text chains only, its own host, key and free model id', () => {
+  const have = [...HAVE, 'tenstorrent', 'megaseek'];
+  const o = { has: id => have.includes(id), settings: defaults };
+  const text = ids(M.withExtraKeyLegs([luna], o));
+  assert.deepEqual(text.slice(0, 6), ['experiential', 'munito', 'tenstorrent', 'megaseek', 'numesflash', 'zro']);
+  assert.ok(!ids(M.withExtraKeyLegs([deep], { ...o, pipeline: 'vision' })).includes('megaseek'), 'Megaseek text only');
+  const withSb = ids(M.withExtraKeyLegs([luna], { has: id => [...have, 'sandbase'].includes(id), settings: defaults }));
+  assert.deepEqual(withSb.slice(withSb.indexOf('tenstorrent'), withSb.indexOf('tenstorrent') + 3), ['tenstorrent', 'sandbase', 'megaseek']);
+  const sb = M.toEndpoint({ apiKey: 'inf_x', url: 'https://api.surplusintelligence.ai/', payload: { model: 'gpt-6-luna', messages: [] } }, M.SANDBASE, 'own-key');
+  assert.equal(sb.payload.model, 'deepseek/deepseek-v4.1-flash-1214:free', 'only the free id');
+  const ms = M.toEndpoint({ apiKey: 'inf_x', url: 'https://api.surplusintelligence.ai/', payload: { model: 'gpt-6-luna', messages: [] } }, M.MEGASEEK, 'own-key');
+  assert.ok(ms.url.startsWith('https://api.megaseek.dev/v1/')); assert.equal(ms.payload.model, 'deepseek-v4.1-flash');
+  assert.ok(!ids(M.withExtraKeyLegs([deep], { ...o, pipeline: 'vision' })).includes('tenstorrent'), 'no images: at most 4 per request there');
+  const out = M.toEndpoint({ apiKey: 'inf_x', url: 'https://api.surplusintelligence.ai/', payload: { model: 'gpt-6-luna', reasoning_effort: 'medium', messages: [] } }, M.TENSTORRENT, 'own-key');
+  assert.ok(out.url.startsWith('https://console.tenstorrent.com/v1/')); assert.equal(out.apiKey, 'own-key');
+  assert.equal(out.payload.model, 'deepseek-ai/DeepSeek-V4.1-Flash-1017');
+  const d = defaults('tenstorrent'); assert.equal(d.rpm, 9); assert.equal(d.maxConcurrent, 2); assert.equal(d.vision, false);
+});
+
+test('v25i: the dead kieai Luna leg becomes cli-proxy gpt-6.1-terra; dropped when cli-proxy Luna is already there; off file', () => {
+  const kie = { provider: 'kieai', id: 'kieai', model: 'gpt-6-luna', effort: 'low' };
+  const orf = { provider: 'openrouter', id: 'openrouter', model: 'google/gemini-3-flash-preview' };
+  const out = M.kieLunaToCliProxy([deep, orf, kie], { off: () => false });
+  assert.deepEqual(out.map(l => l.provider + ':' + l.model), ['surplus:deepseek-v4.1-flash', 'openrouter:google/gemini-3-flash-preview', 'cli-proxy:gpt-6.1-terra']);
+  assert.equal(out[2].id, 'cliProxy'); assert.equal(out[2].effort, 'low');
+  const cli = { provider: 'cli-proxy', id: 'cliProxy', model: 'gpt-6-luna' };
+  assert.deepEqual(M.kieLunaToCliProxy([cli, kie], { off: () => false }).map(l => l.provider), ['cli-proxy']);
+  const keep = [deep, kie]; assert.equal(M.kieLunaToCliProxy(keep, { off: () => true }), keep);
+  const other = [deep, { provider: 'kieai', model: 'gpt-6.1-terra' }]; assert.equal(M.kieLunaToCliProxy(other, { off: () => false }), other, 'other Kie models untouched');
 });

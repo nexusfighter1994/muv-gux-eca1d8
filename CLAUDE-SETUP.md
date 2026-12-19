@@ -409,6 +409,46 @@ Lessons:
 - A round two hours later sees nothing: the container log keeps about an hour and the images table is emptied after
   pickup. Measure while it happens.
 
+## 6g. More free LLM legs, hot installs, ClipVault deno cache, CTA priority (2026-12-19)
+
+**Free legs (surplus-model-keys v25i, `node/surplus-model-keys.cjs`)** - all text only, each with its own key file
+`/data/runtime/<id>-key` (0600, uid 10001) and knob `/data/runtime/vf-<id>.json` ({enabled, vision:false, text, maxConcurrent, rpm}):
+
+| Leg | Host | Model sent | Limit (measured) | Text replay (19 real calls) | Images |
+|---|---|---|---|---|---|
+| `tenstorrent` | console.tenstorrent.com/v1 | `deepseek-ai/DeepSeek-V4.1-Flash-1017` | ~10 requests per short window, 5M tokens | 19/19, like 1017, median 19 s | max 4 per request -> off |
+| `sandbase` | api.sandbase.ai/v1 | `deepseek/deepseek-v4.1-flash-1214:free` (only `:free` ids; plain ids bill the welcome credit) | ~30 rpm, often 503 overloaded | 17/19, median 26 s | off |
+| `megaseek` | api.megaseek.dev/v1 | `deepseek-v4.1-flash` | 100M tokens per UTC day, 10 rpm, 3 parallel | 18/19, like Flash, median 7 s | worse (diff 1.85 vs 1.59) -> off |
+
+Order of the free row (`FREE_FIRST`): free 1017 legs first, then 1214, then plain Flash:
+experiential > munito > tenstorrent > sandbase > megaseek > numesflash > zro > beatapi > apinex > freepi > tokenharbor.
+Checked and left out: Mortera (Luna/Flash need a wallet balance, its free models unlock only after a purchase).
+How to test a new plan: `/v1/models`, one tiny call on the free id, then replay real captured text and image calls and
+compare with your references (JSON valid, same keys, decisions); never send a non-free id.
+
+**Dead Kie Luna -> cli-proxy Terra.** Kie.ai switched GPT-6 Luna off (410). The stock appends a kieai Luna leg to vision
+chains; for the thumbnail validator (Surplus > OpenRouter Gemini > kieai) every check failed when Surplus was dry and the
+thumbnail step waited up to 14 min. `kieLunaToCliProxy` turns that leg into cli-proxy `gpt-6.1-terra` (or drops it where a
+cli-proxy Luna leg exists). Off: `/data/runtime/vf-kie-luna-cliproxy.off`.
+
+**Hot install without an API restart and without the Debugger domain** (`server-ops/rp/free-legs-hot-20261219.mjs`, run
+inside the container: `node --input-type=module - apply < free-legs-hot-20261219.mjs`, `undo` reverts). The request and
+attempt wrappers live in bundle variables and cannot be replaced, but they resolve every leg through the module's `extra`
+Map. The script reads the `[[Scopes]]` of `globalThis.__vfSurplusModelKeys` with `Runtime.getProperties`, gets that Map and
+calls `Runtime.callFunctionOn` on it: adds the legs of the disk module the Map lacks (the module exports `__extra`), then
+swaps the exports `withConfiguredKeyRound` / `withExtraKeyLegs` to the disk version. Runtime domain only, nothing pauses.
+Never let a new leg id reach an old request wrapper whose Map lacks it: it would fall through to a paid Surplus key.
+`rp/kie-luna-cliproxy-hot.js` is the smaller variant that only wraps `withConfiguredKeyRound`.
+
+**ClipVault: yt-dlp preprocessed-player cache** (`clipvault/downloader-ejs-player-cache-patch.py`, README there). deno
+re-parsed the YouTube player for every video (~2.4 CPU-s). With the cache: 0.53 CPU-s per call (-78 %), deno 0.17 instead of
+0.8-2.3 server cores, downloads unchanged (75 ok / 1 age-gated in 5 min). Download children pick it up at once; the main
+process after one ClipVault restart.
+
+**Priority daemon v25f** (`server-ops/vf-api-priority-cta-patch.py`): when the final assembly's Subscribe CTA cannot use the
+keyframe window ("partial CTA: split produced 2 parts, expected 3") it re-encodes the WHOLE video with one libx264 thread.
+At nice 0 that took 2-4 h on a busy server; R6 now gives it FINAL (-15): 5-9x faster, same settings.
+
 ## 7. Optional server cron: early cleanup
 
 `server-cron/vf-auto-retention.py` removes exactly what the app's own 24 h sweep removes

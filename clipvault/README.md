@@ -72,3 +72,19 @@ Remove the two environment lines and recreate the container, `UPDATE proxies SET
 - Install: `python3 downloader-hq-cut-threads-patch.py /opt/aufsetzen/clipvault-update-20261213/live/downloader.py` (in place, no restart; `--check` shows the state).
 - Undo: knob file with `0`, or copy `downloader.py.before-hq-cut-threads-20261219` back IN PLACE (`cat backup > downloader.py`, the file is a single-file bind mount).
 - After a ClipVault upstream update: run it again on the new downloader.py together with the embed-fallback patch.
+
+## downloader-ejs-player-cache-patch.py (19.12.2026, owner OK "Versuche mal obs was bringt und clipvault trotzdem so stabil bleibt")
+
+- Mod `clipvault-ejs-player-cache-v1`: turns on yt-dlp's preprocessed-player cache for the deno JS-challenge solver
+  (`EJSBaseJCP._ENABLE_PREPROCESSED_PLAYER_CACHE`, off upstream "as files are large and we do not support rotation")
+  and adds the rotation: only the newest 8 cached players stay (~4.8 MB each).
+- Why: deno re-parsed the full YouTube player for every video (~2.5 CPU-s, ~110 calls/min, ~2.3 of 16 server cores).
+- A/B 19.12. 18:41Z in the container, same proxy pool, client web_embedded, 3 vs 4 videos: deno CPU per extraction
+  2.43-2.62 s without, 0.70-0.88 s with the cache (-70 %); wall time 9-16 s -> 5-6 s (the player download is skipped);
+  same format counts (4/11/16).
+- Live for download children at once (each imports downloader.py fresh). The main `app.server` process (most scrape
+  calls) imports it only at its next start.
+- Knob: file `/app/data/cv-ejs-player-cache` with `0` = off, else env `CLIPVAULT_EJS_PLAYER_CACHE`, else on.
+- Install: `python3 downloader-ejs-player-cache-patch.py /opt/aufsetzen/clipvault-update-20261213/live/downloader.py`
+  (in place, keeps the inode of the single-file bind mount; `--check` shows the state). Survives yt-dlp auto-updates.
+- Undo: knob file `0`, or `cat downloader.py.before-ejs-player-cache-20261219 > downloader.py`.

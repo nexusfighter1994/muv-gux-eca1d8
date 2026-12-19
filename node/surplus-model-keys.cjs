@@ -8,7 +8,7 @@
 const fs = require('node:fs');
 const { AsyncLocalStorage } = require('node:async_hooks');
 
-const VERSION = 'surplus-model-keys-v25h';
+const VERSION = 'surplus-model-keys-v25i';
 const FILE = '/data/runtime/surplus-deepseek-key';
 const MODELS = new Set(['deepseek-v4.1-flash']);
 const KEY = /^inf_[A-Za-z0-9]{16,128}$/;
@@ -228,6 +228,20 @@ const APINEX = Object.freeze({ url: 'https://api.apinex.bond/v1/chat/completions
 const BEATAPI = Object.freeze({ url: 'https://api.beatapi.io/v1/chat/completions', model: 'deepseek-v4.1-flash-free', effort: FREE_EFFORT });
 const EXPERIENTIAL = Object.freeze({ url: 'https://api.experientiallabs.ai/v1/chat/completions', model: 'deepseek-v4.1-flash-1017:free', effort: FREE_EFFORT });
 const ZRO = Object.freeze({ url: 'https://zro.moonmath.ai/v1/chat/completions', model: 'deepseek-v4.1-flash', effort: FREE_EFFORT });
+// v25i (2026-12-19, owner: "Teste jeweils calls! ... bei manchen gibts luna bei manchen flash bei manchen 1017"): Tenstorrent's
+// cloud serves deepseek-ai/DeepSeek-V4.1-Flash-1017 on a free quota (headers X-Quota-Remaining-Llm_requests ~10 per short
+// window, X-Quota-Remaining-Llm_tokens 5M). Text only: it takes at most 4 images per request ("too_many_images"), our image
+// checks send more. Tested 19.12. on 19 captured text calls: 19/19 answered, JSON and keys like our 1017 references, median 19 s.
+// v25i (2026-12-19, owner: Megaseek "free llm calls 4.1 flash"): api.megaseek.dev serves deepseek-v4.1-flash free (100M tokens
+// per UTC day, 10 rpm, 3 in parallel; "Nothing is billed", paid credits only after a top-up). Text replay 19.12.: 18/19 answered
+// (one 524), JSON/keys like Flash, median 7 s. Image replay: mean diff 1.85 to Flash (Flash vs 1017 spread 1.59) -> text only.
+const MEGASEEK = Object.freeze({ url: 'https://api.megaseek.dev/v1/chat/completions', model: 'deepseek-v4.1-flash', effort: FREE_EFFORT });
+// v25i (2026-12-19, owner: "Sandbase hat auch 200 free calls"): api.sandbase.ai serves deepseek/deepseek-v4.1-flash:free (the
+// ':free' id is the only one ever sent; plain ids bill the welcome credit). Text replay 19.12.: 17/19 (503 overloaded / timeouts),
+// JSON like Flash, median 29 s; the 1214:free variant answered the same (not smarter). Slow -> late in the free row, text only.
+// Owner 19.12. ~19:37Z: "1214 würde ich bevorzugen weils besser benchmarkt" -> the free 1214 id.
+const SANDBASE = Object.freeze({ url: 'https://api.sandbase.ai/v1/chat/completions', model: 'deepseek/deepseek-v4.1-flash-1214:free', effort: FREE_EFFORT });
+const TENSTORRENT = Object.freeze({ url: 'https://console.tenstorrent.com/v1/chat/completions', model: 'deepseek-ai/DeepSeek-V4.1-Flash-1017', effort: FREE_EFFORT });
 const EXTRA_KEYS = Object.freeze([
   Object.freeze({ id: 'cheapllm', file: '/data/runtime/cheapllm-key', knob: '/data/runtime/vf-cheapllm.json',
     model: 'deepseek-v4.1-flash-1017', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
@@ -297,6 +311,15 @@ const EXTRA_KEYS = Object.freeze([
   Object.freeze({ id: 'experiential', file: '/data/runtime/experiential-key', knob: '/data/runtime/vf-experiential.json',
     model: 'deepseek-v4.1-flash-1017', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
     keyPattern: OPENFERENCE_KEY, endpoint: EXPERIENTIAL, defaults: Object.freeze({ retries: 0, maxConcurrent: 4, rpm: 9 }) }),
+  Object.freeze({ id: 'megaseek', file: '/data/runtime/megaseek-key', knob: '/data/runtime/vf-megaseek.json',
+    model: 'deepseek-v4.1-flash', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
+    keyPattern: OPENFERENCE_KEY, endpoint: MEGASEEK, defaults: Object.freeze({ retries: 0, maxConcurrent: 3, rpm: 9, vision: false }) }),
+  Object.freeze({ id: 'sandbase', file: '/data/runtime/sandbase-key', knob: '/data/runtime/vf-sandbase.json',
+    model: 'deepseek-v4.1-flash', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
+    keyPattern: OPENFERENCE_KEY, endpoint: SANDBASE, defaults: Object.freeze({ retries: 0, maxConcurrent: 3, rpm: 20, vision: false }) }),
+  Object.freeze({ id: 'tenstorrent', file: '/data/runtime/tenstorrent-key', knob: '/data/runtime/vf-tenstorrent.json',
+    model: 'deepseek-v4.1-flash-1017', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
+    keyPattern: OPENFERENCE_KEY, endpoint: TENSTORRENT, defaults: Object.freeze({ retries: 0, maxConcurrent: 2, rpm: 9, vision: false }) }),
   Object.freeze({ id: 'zro', file: '/data/runtime/zro-key', knob: '/data/runtime/vf-zro.json',
     model: 'deepseek-v4.1-flash', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
     keyPattern: OPENFERENCE_KEY, endpoint: ZRO, defaults: Object.freeze({ retries: 0, maxConcurrent: 2, rpm: 10 }) }),
@@ -347,7 +370,9 @@ const SMART_FIRST = Object.freeze(['ds1017', 'third', 'fourth', 'fifth']); // th
 // v25e (2026-12-13, owner: "nutzen wir numes ueberhaupt bis zum anschlag? ... lieber MEHR und ans limit kommen als mit tageslimit in
 // den naechsten tag"): Numes first. It has no allowance of its own (only a shared pool that is full at times) and serves text
 // only, so it takes the text calls it can get and the plans with a daily amount are left for the image calls.
-const FREE_FIRST = Object.freeze(['numesflash', 'experiential', 'munito', 'zro', 'beatapi', 'apinex', 'freepi', 'tokenharbor']);
+// Owner 19.12. ~19:40Z: "Würde megaseek nach die 2 machen also 1017 und 1214 bevorzugen": the free 1017 legs first, then 1214
+// (Sandbase), then the plain-Flash legs (Megaseek, Numes, ...).
+const FREE_FIRST = Object.freeze(['experiential', 'munito', 'tenstorrent', 'sandbase', 'megaseek', 'numesflash', 'zro', 'beatapi', 'apinex', 'freepi', 'tokenharbor']);
 const ROUTER_MAX_AGE_MS = 60000;
 const ROUTER_URL = min => `https://api.surplusintelligence.ai/${min > 0 ? `min${min}/` : ''}v1/chat/completions`;
 function createRouterReader({ file = ROUTER.knob, now = Date.now, read = path => fs.readFileSync(path, 'utf8') } = {}) {
@@ -887,10 +912,38 @@ function wrapAttempt(original, { scope = keyScope, settings = extraSettings, wai
 // [DeepSeek(own key), ...] -> [DeepSeek(own key), DeepSeek(configured key), ...]: the copy follows the
 // last DeepSeek leg, i.e. it runs before the Luna fallback that withSurplusVisionFallback inserts there.
 // v3/v4: then the extra-key legs go in front of everything.
+// v25i (2026-12-19, owner: "Thumbnail Prüfung einfach über cli proxy machen"): Kie.ai switched GPT-6 Luna off (410 "GPT-6 Luna is
+// no longer available on Kie.ai"). The stock adds a kieai Luna leg to several vision chains (thumbnailValidator: Surplus >
+// OpenRouter Gemini > kieai); with a dry Surplus market and the OpenRouter circuit open every thumbnail check failed and the
+// thumbnail step waited up to 14 min for the LLM circuit. The dead leg becomes cli-proxy gpt-6-luna (subscription, no per-call
+// cost, vision); dropped when the chain already has that cli-proxy leg. Off: /data/runtime/vf-kie-luna-cliproxy.off
+// Owner 19.12. ~19:20Z: "Würd für die thumbnail prüfung lieber terra nehmen" -> the new leg is gpt-6.1-terra (tested on a real
+// thumbnail via cli-proxy: 200 in 3.4 s). Chains that already carry cli-proxy Luna (the scorers) only lose the dead Kie leg.
+const KIE_LUNA_OFF = '/data/runtime/vf-kie-luna-cliproxy.off';
+const KIE_LUNA_MODEL = 'gpt-6.1-terra';
+const kieLunaStats = { swapped: 0, dropped: 0, chains: 0 };
+function kieLunaToCliProxy(chain, { off = () => fs.existsSync(KIE_LUNA_OFF) } = {}) {
+  try {
+    if (!Array.isArray(chain) || !chain.some(l => l?.provider === 'kieai' && /luna/i.test(String(l?.model || ''))) || off()) return chain;
+    const hasCli = chain.some(l => l?.provider === 'cli-proxy' && /luna/i.test(String(l?.model || '')));
+    const out = [];
+    for (const leg of chain) {
+      if (leg?.provider === 'kieai' && /luna/i.test(String(leg?.model || ''))) {
+        if (hasCli || out.some(l => l?.provider === 'cli-proxy' && l.model === KIE_LUNA_MODEL)) { kieLunaStats.dropped++; continue; }
+        const { surplusKey: _k, priceGateBypass: _b, ...base } = leg;
+        out.push({ ...base, provider: 'cli-proxy', id: 'cliProxy', model: KIE_LUNA_MODEL, modelOverridden: true });
+        kieLunaStats.swapped++;
+      } else out.push(leg);
+    }
+    kieLunaStats.chains++;
+    return out;
+  } catch { return chain; }
+}
+
 function withConfiguredKeyRound(chain, { hasKey = () => sharedKey() !== null, hasRuncrate = null, hasTokenharbor = null, hasCphydrogen = null, hasCpgemini38 = null, hasNumesflash = null, hasNumesergo = null, hasVultr = null, hasVultrpaid = null, hasCheapllm = null, hasFreepi = null, hasFreemodel = null, hasLlmtr = null, hasOpenference = null, hasDs1017 = null, hasThird = null, hasFourth = null, hasFifth = null, has = null, settings = extraSettings, pipeline = null } = {}) {
   const given = { runcrate: hasRuncrate, tokenharbor: hasTokenharbor, cphydrogen: hasCphydrogen, cpgemini38: hasCpgemini38, numesflash: hasNumesflash, numesergo: hasNumesergo, vultr: hasVultr, vultrpaid: hasVultrpaid, cheapllm: hasCheapllm, freepi: hasFreepi, freemodel: hasFreemodel, llmtr: hasLlmtr, openference: hasOpenference, ds1017: hasDs1017, third: hasThird, fourth: hasFourth, fifth: hasFifth };
   const avail = has || (id => (given[id] ? given[id]() : extra.get(id)?.key() !== null));
-  return withExtraKeyLegs(configuredRound(chain, hasKey), { has: avail, settings, pipeline });
+  return kieLunaToCliProxy(withExtraKeyLegs(configuredRound(chain, hasKey), { has: avail, settings, pipeline }));
 }
 
 function configuredRound(chain, hasKey) {
@@ -959,6 +1012,6 @@ module.exports = { wrapSurplusRequest, wrapAttempt, withConfiguredKeyRound, with
   readExtraKnob, readThirdKnob, extraStats, thirdStats, keyScope, VERSION, FILE, MODELS, EXTRA_KEYS, EXTRA_DEFAULTS, withTokenFloor, requestTrace, TOKEN_FLOOR, marketDry, isMarketMiss, MARKET_SKIP_MS,
   THIRD, THIRD_FILE, THIRD_KNOB, THIRD_DEFAULTS, SWAP, SWAP_KINDS, SWAP_MODELS, SWAP_KEYS, SWAP_DEFAULTS, readSwapKnob, swapStats, hasVideoInput,
   isTooLarge, shrinkImageMessages, OPENFERENCE, OPENFERENCE_KEY, RUNCRATE, TOKENHARBOR, CP_HYDROGEN, CP_GEMINI38, NUMES_FLASH, NUMES_ERGO, VULTR, VULTR_PAID, CHEAPLLM, toEndpoint, quotaSkipMs,
-  FREEPI, FREEPI_HOST, withFreepiAdHeader, installFreepiAdHeader, freepiHeaderStats, FREEMODEL, LLMTR, MUNITO, APINEX, BEATAPI, EXPERIENTIAL, ZRO,
+  FREEPI, FREEPI_HOST, withFreepiAdHeader, installFreepiAdHeader, freepiHeaderStats, FREEMODEL, LLMTR, MUNITO, APINEX, BEATAPI, EXPERIENTIAL, ZRO, TENSTORRENT, MEGASEEK, SANDBASE, __extra: extra, kieLunaToCliProxy, kieLunaStats, KIE_LUNA_OFF,
   ROUTER, ROUTER_URL, SMART_FIRST, FREE_FIRST, createRouterReader, smartAsks, routerStats, noteAsk,
   MARKET_STATUS_KNOB, marketStatusStats, marketStatusEnabled, isSurplusUrl, withMarketMissStatus, installMarketMissStatus };

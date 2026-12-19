@@ -18,7 +18,7 @@ Rules, in this order (VidForge container only, unless noted):
   R3 ffmpeg/ffprobe at CHILD in the API session or started by spawn-helper.cjs: classified once
   R4 Home CLIs born at CHILD are raised once to CLI; ffmpeg/ffprobe they start at CLI go back to CHILD
   R5 any other process at MAIN (children forked by the API main thread) -> API
-  R6 audio-only ffmpeg of the FFlow workers at nice 0 -> FINAL (once per process)
+  R6 audio-only ffmpeg of the FFlow workers at nice 0 -> FINAL (once per process); v25f: also the whole-video CTA re-encode
   R7 Home pool workers (any container, as in v24) -> SHUTTLE; ffmpeg they start at SHUTTLE -> 0
   R8 a "hyperframes render" or "hyperframes validate" process and every process below it (browser, encoder) above
      ANIM -> ANIM
@@ -31,7 +31,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "v25e"
+VERSION = "v25f"
 
 
 def env_int(name, default):
@@ -134,6 +134,12 @@ def classify_ff(comm, cmd):
 
 def fflow_audio(cmd):
     """R6: None = leave alone, True = audio-only ffmpeg of an FFlow worker."""
+    # v25f (2026-12-19): the final assembly's Subscribe CTA falls back to re-encoding the WHOLE video with one libx264 thread
+    # ("keyframe-window encode not usable ... re-encoding the whole video instead", input .../media/inputs/cta-clip-*.mov).
+    # At nice 0 it got ~25 % of a core: an 18-min video needed ~2 h (owner: "Haengt der oder was tun die"). Last step of a
+    # video, so it gets FINAL like the final mix and the safe join.
+    if "/media/inputs/cta-clip-" in cmd and in_order(cmd, "ffmpeg", "libx264"):
+        return True
     if any(in_order(cmd, "ffmpeg", s) for s in (".mp4", ".mov", ".webm", ".mkv", "libx264", "h264_nvenc")):
         return None
     if any(in_order(cmd, "ffmpeg", s) for s in (".mp3", ".wav", ".m4a", " -vn")):
