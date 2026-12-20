@@ -19,7 +19,7 @@ test('v25: free plans run before the first paid key; Apinex never sees images', 
 test('v25: only the free model IDs go out, each to its own host with its own key', () => {
   for (const [e, url, model] of [[M.MUNITO, 'https://api.eu.munito.ai/', 'deepseek-ai/deepseek-v4.1-flash-1017'], [M.APINEX, 'https://api.apinex.bond/', 'free/deepseek-v4.1-flash'], [M.BEATAPI, 'https://api.beatapi.io/', 'deepseek-v4.1-flash-free'], [M.EXPERIENTIAL, 'https://api.experientiallabs.ai/', 'deepseek-v4.1-flash-1017:free'], [M.ZRO, 'https://zro.moonmath.ai/', 'deepseek-v4.1-flash']]) {
     const out = M.toEndpoint({ apiKey: 'inf_x', url: 'https://api.surplusintelligence.ai/', payload: { model: 'gpt-6-luna', reasoning_effort: 'xhigh', messages: [] } }, e, 'own-key');
-    assert.ok(out.url.startsWith(url)); assert.equal(out.apiKey, 'own-key'); assert.equal(out.payload.model, model); assert.equal(out.payload.reasoning_effort, 'high');
+    assert.ok(out.url.startsWith(url)); assert.equal(out.apiKey, 'own-key'); assert.equal(out.payload.model, model); assert.equal(out.payload.reasoning_effort, e === M.APINEX ? 'max' : 'high', 'v25k: Apinex always max');
   }
 });
 
@@ -108,4 +108,30 @@ test('v25i: the dead kieai Luna leg becomes cli-proxy gpt-6.1-terra; dropped whe
   assert.deepEqual(M.kieLunaToCliProxy([cli, kie], { off: () => false }).map(l => l.provider), ['cli-proxy']);
   const keep = [deep, kie]; assert.equal(M.kieLunaToCliProxy(keep, { off: () => true }), keep);
   const other = [deep, { provider: 'kieai', model: 'gpt-6.1-terra' }]; assert.equal(M.kieLunaToCliProxy(other, { off: () => false }), other, 'other Kie models untouched');
+});
+
+test('v25j: TokenRouter 1214-free right behind Sandbase, text only, only the -free id', () => {
+  const have = [...HAVE, 'tenstorrent', 'megaseek', 'sandbase', 'tokenrouter'];
+  const o = { has: id => have.includes(id), settings: defaults };
+  const text = ids(M.withExtraKeyLegs([luna], o));
+  assert.deepEqual(text.slice(text.indexOf('tenstorrent'), text.indexOf('tenstorrent') + 4), ['tenstorrent', 'sandbase', 'tokenrouter', 'megaseek']);
+  assert.ok(!ids(M.withExtraKeyLegs([deep], { ...o, pipeline: 'vision' })).includes('tokenrouter'), 'text only');
+  const tr = M.toEndpoint({ apiKey: 'inf_x', url: 'https://api.surplusintelligence.ai/', payload: { model: 'gpt-6-luna', messages: [] } }, M.TOKENROUTER, 'own-key');
+  assert.ok(tr.url.startsWith('https://api.tokenrouter.com/v1/'));
+  assert.equal(tr.payload.model, 'deepseek/deepseek-v4.1-flash-1214-free', 'only the free id');
+  const trm = M.toEndpoint({ apiKey: 'inf_x', url: 'https://api.surplusintelligence.ai/', payload: { model: 'gpt-6-luna', reasoning_effort: 'medium', messages: [] } }, M.TOKENROUTER, 'own-key');
+  assert.ok(['none', 'low', 'high', 'max'].includes(trm.payload.reasoning_effort), 'TokenRouter efforts: none/low/high/max, got ' + trm.payload.reasoning_effort);
+  assert.equal(M.VERSION, 'surplus-model-keys-v25l');
+});
+
+test('v25l: Luna effort knob raises every Surplus Luna leg, leaves others', () => {
+  const chain = [{ provider: 'surplus', id: 'surplus', model: 'gpt-6-luna', effort: 'medium' }, { provider: 'surplus', id: 'surplus#4', surplusKey: 'fourth', model: 'gpt-6-luna', effort: 'medium' },
+    { provider: 'surplus', id: 'x', model: 'deepseek-v4.1-flash', effort: 'medium' }, { provider: 'cli-proxy', id: 'cliProxy', model: 'gpt-6.1-terra', effort: 'medium' }];
+  const out = M.withLunaEffort(chain, 'xhigh');
+  assert.deepEqual(out.map(l => l.effort), ['xhigh', 'xhigh', 'medium', 'medium']);
+  assert.equal(out[0].effortOverridden, true);
+  assert.equal(M.withLunaEffort(chain, null), chain, 'knob off: unchanged');
+  assert.equal(M.lunaEffort(Date.now() + 1e9, () => '{"enabled":true,"effort":"xhigh"}'), 'xhigh');
+  assert.equal(M.lunaEffort(Date.now() + 2e9, () => '{"enabled":true,"effort":"ultra"}'), null, 'unknown effort ignored');
+  assert.equal(M.lunaEffort(Date.now() + 3e9, () => { throw new Error('missing'); }), null);
 });

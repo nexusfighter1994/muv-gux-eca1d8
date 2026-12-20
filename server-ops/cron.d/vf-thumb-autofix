@@ -1,0 +1,2 @@
+# 2026-12-20 owner: thumbnails must always be made - finished videos with fewer than 3 get only the missing ones (vf-thumb-autofix.py v2 -> __vfThumbTopUp)
+*/10 * * * * root /usr/bin/python3 /opt/aufsetzen/claude-watch/vf-thumb-autofix.py >/dev/null 2>&1

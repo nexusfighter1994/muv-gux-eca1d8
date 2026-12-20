@@ -8,7 +8,7 @@
 const fs = require('node:fs');
 const { AsyncLocalStorage } = require('node:async_hooks');
 
-const VERSION = 'surplus-model-keys-v25i';
+const VERSION = 'surplus-model-keys-v25l';
 const FILE = '/data/runtime/surplus-deepseek-key';
 const MODELS = new Set(['deepseek-v4.1-flash']);
 const KEY = /^inf_[A-Za-z0-9]{16,128}$/;
@@ -86,9 +86,11 @@ const CP_GEMINI38 = Object.freeze({ url: CLIPROXY_URL, model: 'gemini-3.8-flash-
 // image input). Tested 08.12.: Ergo 4/4 valid answers in 76-104 s; the free Flash answered once (173 s), then 429 "provider
 // capacity is exhausted". Both go on Luna-first text chains only, right after the cli-proxy Gemini legs and before every
 // paid Surplus key (free first). Only the ':free' IDs are ever sent. 429 -> hand over and skip the leg >= 10 s.
+// v25k: see the note at FREE_EFFORT (legs that took reasoning_effort max in the 20.12. probe always send max)
+const MAX_EFFORT = Object.freeze({ none: 'max', minimal: 'max', low: 'max', medium: 'max', high: 'max', xhigh: 'max', max: 'max' });
 const NUMES_URL = 'https://api.numes.ai/api/v1/chat/completions';
 const NUMES_EFFORT = Object.freeze({ none: 'low', minimal: 'low', low: 'low', medium: 'high', high: 'high', xhigh: 'high', max: 'high' });
-const NUMES_FLASH = Object.freeze({ url: NUMES_URL, model: 'deepseek/deepseek-v4.1-flash:free', effort: NUMES_EFFORT });
+const NUMES_FLASH = Object.freeze({ url: NUMES_URL, model: 'deepseek/deepseek-v4.1-flash:free', effort: MAX_EFFORT });
 const NUMES_ERGO = Object.freeze({ url: NUMES_URL, model: 'amazon/ergo-1.0:free', effort: NUMES_EFFORT });
 // v19 (2026-12-08, owner placed the Vultr key: "Vultr liegt auch am desktop"): Vultr Serverless Inference serves
 // deepseek-v4.1-flash-1017:free (text + images, json_schema; 30 requests/min, 4 at once - more wait in a 2-min queue; no
@@ -222,9 +224,13 @@ const LLMTR = Object.freeze({ url: 'https://llmtr.com/v1/chat/completions', mode
 // - Zro (v25c): deepseek-v4.1-flash, ~60k tokens per day (about 5 calls), 2 in parallel; then 402 budget_exceeded.
 // Checked and left out on 13.12.: Kado (excludes pipelines, wants a real end user per call), NovAI (only GLM free, 10 calls a
 // day), api.airforce (every usable "free" model answers 402 "requires an active subscription").
+// v25k (2026-12-20, owner: "Geht auch mehr wie medium bei allen unseren free routen? Wuerde das maximum gern nehmen!"):
+// legs whose endpoint took reasoning_effort "max" in the probe of 20.12. (server-ops/effort-probe-20261220.cjs) always send
+// "max", whatever the step asked for. Not yet probed (daily quota / rate limit on 20.12.): munito, sandbase, zro, freepi,
+// megaseek, beatapi, tokenharbor - they keep FREE_EFFORT until a probe shows "max" works there.
 const FREE_EFFORT = Object.freeze({ none: 'low', minimal: 'low', low: 'low', medium: 'medium', high: 'high', xhigh: 'high', max: 'high' });
 const MUNITO = Object.freeze({ url: 'https://api.eu.munito.ai/inference/v1/chat/completions', model: 'deepseek-ai/deepseek-v4.1-flash-1017', effort: FREE_EFFORT });
-const APINEX = Object.freeze({ url: 'https://api.apinex.bond/v1/chat/completions', model: 'free/deepseek-v4.1-flash', effort: FREE_EFFORT });
+const APINEX = Object.freeze({ url: 'https://api.apinex.bond/v1/chat/completions', model: 'free/deepseek-v4.1-flash', effort: MAX_EFFORT });
 const BEATAPI = Object.freeze({ url: 'https://api.beatapi.io/v1/chat/completions', model: 'deepseek-v4.1-flash-free', effort: FREE_EFFORT });
 const EXPERIENTIAL = Object.freeze({ url: 'https://api.experientiallabs.ai/v1/chat/completions', model: 'deepseek-v4.1-flash-1017:free', effort: FREE_EFFORT });
 const ZRO = Object.freeze({ url: 'https://zro.moonmath.ai/v1/chat/completions', model: 'deepseek-v4.1-flash', effort: FREE_EFFORT });
@@ -241,7 +247,13 @@ const MEGASEEK = Object.freeze({ url: 'https://api.megaseek.dev/v1/chat/completi
 // JSON like Flash, median 29 s; the 1214:free variant answered the same (not smarter). Slow -> late in the free row, text only.
 // Owner 19.12. ~19:37Z: "1214 würde ich bevorzugen weils besser benchmarkt" -> the free 1214 id.
 const SANDBASE = Object.freeze({ url: 'https://api.sandbase.ai/v1/chat/completions', model: 'deepseek/deepseek-v4.1-flash-1214:free', effort: FREE_EFFORT });
-const TENSTORRENT = Object.freeze({ url: 'https://console.tenstorrent.com/v1/chat/completions', model: 'deepseek-ai/DeepSeek-V4.1-Flash-1017', effort: FREE_EFFORT });
+// v25j (2026-12-20, owner: "Tokenrouter sollte 1214 anbieten key liegt am desktop"): api.tokenrouter.com lists
+// deepseek/deepseek-v4.1-flash-1214-free (171 models; the plain 1214/1017 ids are paid -> only the '-free' id is ever sent).
+// Test 20.12.: 200, valid JSON, 27 s (as slow as Sandbase). Text only; right behind Sandbase (owner order 1017 > 1214 > Flash).
+// reasoning_effort there: none | low | high | max only (400 "reasoning_effort must be one of" on medium, first live call 06:09Z).
+const TOKENROUTER = Object.freeze({ url: 'https://api.tokenrouter.com/v1/chat/completions', model: 'deepseek/deepseek-v4.1-flash-1214-free',
+  effort: MAX_EFFORT });
+const TENSTORRENT = Object.freeze({ url: 'https://console.tenstorrent.com/v1/chat/completions', model: 'deepseek-ai/DeepSeek-V4.1-Flash-1017', effort: MAX_EFFORT });
 const EXTRA_KEYS = Object.freeze([
   Object.freeze({ id: 'cheapllm', file: '/data/runtime/cheapllm-key', knob: '/data/runtime/vf-cheapllm.json',
     model: 'deepseek-v4.1-flash-1017', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
@@ -317,6 +329,9 @@ const EXTRA_KEYS = Object.freeze([
   Object.freeze({ id: 'sandbase', file: '/data/runtime/sandbase-key', knob: '/data/runtime/vf-sandbase.json',
     model: 'deepseek-v4.1-flash', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
     keyPattern: OPENFERENCE_KEY, endpoint: SANDBASE, defaults: Object.freeze({ retries: 0, maxConcurrent: 3, rpm: 20, vision: false }) }),
+  Object.freeze({ id: 'tokenrouter', file: '/data/runtime/tokenrouter-key', knob: '/data/runtime/vf-tokenrouter.json',
+    model: 'deepseek-v4.1-flash', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
+    keyPattern: OPENFERENCE_KEY, endpoint: TOKENROUTER, defaults: Object.freeze({ retries: 0, maxConcurrent: 3, rpm: 20, vision: false }) }),
   Object.freeze({ id: 'tenstorrent', file: '/data/runtime/tenstorrent-key', knob: '/data/runtime/vf-tenstorrent.json',
     model: 'deepseek-v4.1-flash-1017', onlyIf: leg => isLunaLeg(leg) || isDeepSeekFirst(leg), visionOnly: isDeepSeekFirst,
     keyPattern: OPENFERENCE_KEY, endpoint: TENSTORRENT, defaults: Object.freeze({ retries: 0, maxConcurrent: 2, rpm: 9, vision: false }) }),
@@ -372,7 +387,7 @@ const SMART_FIRST = Object.freeze(['ds1017', 'third', 'fourth', 'fifth']); // th
 // only, so it takes the text calls it can get and the plans with a daily amount are left for the image calls.
 // Owner 19.12. ~19:40Z: "Würde megaseek nach die 2 machen also 1017 und 1214 bevorzugen": the free 1017 legs first, then 1214
 // (Sandbase), then the plain-Flash legs (Megaseek, Numes, ...).
-const FREE_FIRST = Object.freeze(['experiential', 'munito', 'tenstorrent', 'sandbase', 'megaseek', 'numesflash', 'zro', 'beatapi', 'apinex', 'freepi', 'tokenharbor']);
+const FREE_FIRST = Object.freeze(['experiential', 'munito', 'tenstorrent', 'sandbase', 'tokenrouter', 'megaseek', 'numesflash', 'zro', 'beatapi', 'apinex', 'freepi', 'tokenharbor']);
 const ROUTER_MAX_AGE_MS = 60000;
 const ROUTER_URL = min => `https://api.surplusintelligence.ai/${min > 0 ? `min${min}/` : ''}v1/chat/completions`;
 function createRouterReader({ file = ROUTER.knob, now = Date.now, read = path => fs.readFileSync(path, 'utf8') } = {}) {
@@ -922,6 +937,32 @@ function wrapAttempt(original, { scope = keyScope, settings = extraSettings, wai
 const KIE_LUNA_OFF = '/data/runtime/vf-kie-luna-cliproxy.off';
 const KIE_LUNA_MODEL = 'gpt-6.1-terra';
 const kieLunaStats = { swapped: 0, dropped: 0, chains: 0 };
+// v25l (2026-12-20, owner: "ja schau fuer luna mehr denken!"): Luna on Surplus ran at the capped "medium" (fast preset caps,
+// raised one step) and reported 0 reasoning tokens. Knob /data/runtime/vf-luna-effort.json {"enabled": true, "effort": "xhigh"}
+// sets the effort of every Surplus Luna leg of the finished chain (after the caps). Read at most every 5 s; missing/off = unchanged.
+const LUNA_EFFORT_KNOB = '/data/runtime/vf-luna-effort.json';
+const LUNA_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+const lunaEffortStats = { chains: 0, legs: 0, effort: null };
+let lunaEffortCache = { at: -Infinity, effort: null };
+function lunaEffort(now = Date.now(), read = path => fs.readFileSync(path, 'utf8')) {
+  if (now - lunaEffortCache.at < 5000) return lunaEffortCache.effort;
+  let effort = null;
+  try { const k = JSON.parse(read(LUNA_EFFORT_KNOB)); if (k && k.enabled === true && LUNA_EFFORTS.has(k.effort)) effort = k.effort; } catch { effort = null; }
+  lunaEffortCache = { at: now, effort };
+  lunaEffortStats.effort = effort;
+  return effort;
+}
+function withLunaEffort(chain, effort = lunaEffort()) {
+  if (!effort || !Array.isArray(chain)) return chain;
+  let n = 0;
+  const out = chain.map(leg => {
+    if (!leg || leg.provider !== 'surplus' || !/^gpt-6-luna\b/.test(String(leg.model || ''))) return leg;
+    n += 1;
+    return leg.effort === effort ? leg : { ...leg, effort, effortOverridden: true };
+  });
+  if (n) { lunaEffortStats.chains += 1; lunaEffortStats.legs += n; }
+  return out;
+}
 function kieLunaToCliProxy(chain, { off = () => fs.existsSync(KIE_LUNA_OFF) } = {}) {
   try {
     if (!Array.isArray(chain) || !chain.some(l => l?.provider === 'kieai' && /luna/i.test(String(l?.model || ''))) || off()) return chain;
@@ -943,7 +984,7 @@ function kieLunaToCliProxy(chain, { off = () => fs.existsSync(KIE_LUNA_OFF) } = 
 function withConfiguredKeyRound(chain, { hasKey = () => sharedKey() !== null, hasRuncrate = null, hasTokenharbor = null, hasCphydrogen = null, hasCpgemini38 = null, hasNumesflash = null, hasNumesergo = null, hasVultr = null, hasVultrpaid = null, hasCheapllm = null, hasFreepi = null, hasFreemodel = null, hasLlmtr = null, hasOpenference = null, hasDs1017 = null, hasThird = null, hasFourth = null, hasFifth = null, has = null, settings = extraSettings, pipeline = null } = {}) {
   const given = { runcrate: hasRuncrate, tokenharbor: hasTokenharbor, cphydrogen: hasCphydrogen, cpgemini38: hasCpgemini38, numesflash: hasNumesflash, numesergo: hasNumesergo, vultr: hasVultr, vultrpaid: hasVultrpaid, cheapllm: hasCheapllm, freepi: hasFreepi, freemodel: hasFreemodel, llmtr: hasLlmtr, openference: hasOpenference, ds1017: hasDs1017, third: hasThird, fourth: hasFourth, fifth: hasFifth };
   const avail = has || (id => (given[id] ? given[id]() : extra.get(id)?.key() !== null));
-  return kieLunaToCliProxy(withExtraKeyLegs(configuredRound(chain, hasKey), { has: avail, settings, pipeline }));
+  return withLunaEffort(kieLunaToCliProxy(withExtraKeyLegs(configuredRound(chain, hasKey), { has: avail, settings, pipeline })));
 }
 
 function configuredRound(chain, hasKey) {
@@ -1012,6 +1053,6 @@ module.exports = { wrapSurplusRequest, wrapAttempt, withConfiguredKeyRound, with
   readExtraKnob, readThirdKnob, extraStats, thirdStats, keyScope, VERSION, FILE, MODELS, EXTRA_KEYS, EXTRA_DEFAULTS, withTokenFloor, requestTrace, TOKEN_FLOOR, marketDry, isMarketMiss, MARKET_SKIP_MS,
   THIRD, THIRD_FILE, THIRD_KNOB, THIRD_DEFAULTS, SWAP, SWAP_KINDS, SWAP_MODELS, SWAP_KEYS, SWAP_DEFAULTS, readSwapKnob, swapStats, hasVideoInput,
   isTooLarge, shrinkImageMessages, OPENFERENCE, OPENFERENCE_KEY, RUNCRATE, TOKENHARBOR, CP_HYDROGEN, CP_GEMINI38, NUMES_FLASH, NUMES_ERGO, VULTR, VULTR_PAID, CHEAPLLM, toEndpoint, quotaSkipMs,
-  FREEPI, FREEPI_HOST, withFreepiAdHeader, installFreepiAdHeader, freepiHeaderStats, FREEMODEL, LLMTR, MUNITO, APINEX, BEATAPI, EXPERIENTIAL, ZRO, TENSTORRENT, MEGASEEK, SANDBASE, __extra: extra, kieLunaToCliProxy, kieLunaStats, KIE_LUNA_OFF,
+  FREEPI, FREEPI_HOST, withFreepiAdHeader, installFreepiAdHeader, freepiHeaderStats, FREEMODEL, LLMTR, MUNITO, APINEX, BEATAPI, EXPERIENTIAL, ZRO, TENSTORRENT, MEGASEEK, SANDBASE, TOKENROUTER, MAX_EFFORT, withLunaEffort, lunaEffort, lunaEffortStats, LUNA_EFFORT_KNOB, __extra: extra, kieLunaToCliProxy, kieLunaStats, KIE_LUNA_OFF,
   ROUTER, ROUTER_URL, SMART_FIRST, FREE_FIRST, createRouterReader, smartAsks, routerStats, noteAsk,
   MARKET_STATUS_KNOB, marketStatusStats, marketStatusEnabled, isSurplusUrl, withMarketMissStatus, installMarketMissStatus };

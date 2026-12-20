@@ -24,12 +24,12 @@ function setup(models) {
 const knob = obj => () => adapter.chosenModels(() => JSON.stringify(obj));
 
 test('knob reader: allowed ids only, missing or broken file = gpt-image-2', () => {
-  assert.equal(adapter.VERSION, 'openai-images-v3');
+  assert.equal(adapter.VERSION, 'openai-images-v4');
   assert.equal(adapter.MODEL_KNOB, '/data/runtime/vf-openai-images.json');
-  assert.deepEqual(adapter.chosenModels(() => { throw Error('ENOENT'); }), { model: 'gpt-image-2', editModel: 'gpt-image-2' });
-  assert.deepEqual(adapter.chosenModels(() => '{not json'), { model: 'gpt-image-2', editModel: 'gpt-image-2' });
-  assert.deepEqual(adapter.chosenModels(() => '{"model":"gpt-image-2.5-flare"}'), { model: 'gpt-image-2.5-flare', editModel: 'gpt-image-2' });
-  assert.deepEqual(adapter.chosenModels(() => '{"model":"dall-e-3","editModel":"gpt-image-9"}'), { model: 'gpt-image-2', editModel: 'gpt-image-2' });
+  assert.deepEqual(adapter.chosenModels(() => { throw Error('ENOENT'); }), { model: 'gpt-image-2', editModel: 'gpt-image-2', editModelTry: null });
+  assert.deepEqual(adapter.chosenModels(() => '{not json'), { model: 'gpt-image-2', editModel: 'gpt-image-2', editModelTry: null });
+  assert.deepEqual(adapter.chosenModels(() => '{"model":"gpt-image-2.5-flare"}'), { model: 'gpt-image-2.5-flare', editModel: 'gpt-image-2', editModelTry: null });
+  assert.deepEqual(adapter.chosenModels(() => '{"model":"dall-e-3","editModel":"gpt-image-9"}'), { model: 'gpt-image-2', editModel: 'gpt-image-2', editModelTry: null });
 });
 
 test('knob model 2.5-flare: generations use it, edits with a reference keep gpt-image-2', async () => {

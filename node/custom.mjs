@@ -50,6 +50,7 @@ import oversizeChunk from './oversize-chunk.cjs';
 import podOverflow from './pod-overflow.cjs';
 import thumbnailGuard from './thumbnail-guard.cjs';
 import thumbnailDirections from './thumbnail-directions.cjs';
+import thumbnailAlways from './thumbnail-always.cjs';
 import sttGlitchRetry from './stt-glitch-retry.cjs';
 
 // 2026-11-18: short videos starved behind long ones hit the stock chunkRender step deadline (max(2 h, 15 min per
@@ -1262,4 +1263,21 @@ export function wrapSttGlitchRetry(original, native = {}) {
   const wrapped = sttGlitchRetry.wrapClipTranscribe(original, { ...native, stats });
   globalThis.__vfSttGlitchRetry = { stats, version: sttGlitchRetry.VERSION };
   return wrapped;
+}
+
+// Thumbnail safety net (thumbnail-always-install.py, 2026-12-20, owner: thumbnails must always be made): wraps the
+// thumbnail set generator outside the directions wrapper; a run with the reference that throws or makes nothing is
+// repeated without the reference (title + script). Knob /data/runtime/vf-thumbnail-always.json. Stats __vfThumbAlways.
+export function wrapThumbnailAlways(original, native = {}) {
+  if (typeof original !== 'function' || original.__vfThumbAlways) return original;
+  const stats = globalThis.__vfThumbAlways?.stats || thumbnailAlways.newStats();
+  const wrapped = thumbnailAlways.wrapSetGenerator(original, { ...native, stats });
+  globalThis.__vfThumbAlways = { stats, version: thumbnailAlways.VERSION };
+  return wrapped;
+}
+
+// Thumbnail top-up (thumbnail-always-install.py topup hook, 2026-12-20, owner: "nur das fehlende nachgenerieren"):
+// globalThis.__vfThumbTopUp.start(jobId) adds only the missing thumbnails of a finished video (cron vf-thumb-autofix.py).
+export function createThumbTopUp(native = {}) {
+  return thumbnailAlways.createTopUp(native);
 }

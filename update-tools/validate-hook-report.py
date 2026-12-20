@@ -94,6 +94,7 @@ REQUIRED_HOOKS = (
     "node.bundleSwitches",
     "node.bootHotInstalls",
     "node.thumbnailDirections",
+    "node.thumbnailAlways",
     "node.sttGlitchRetry",
     "ui.openaiImages",
     "ui.thumbnailDirections",

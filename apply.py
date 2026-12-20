@@ -648,6 +648,9 @@ def node():
         if 'node.thumbnailDirections' not in previous['report']:
             # Added 2026-12-04 (thumbnail-directions-install.py); node() installs it right behind the boot hot installs.
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.thumbnailDirections': 'ok'}}
+        if 'node.thumbnailAlways' not in previous['report']:
+            # Added 2026-12-20 (thumbnail-always-install.py); node() installs it right behind the thumbnail directions.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.thumbnailAlways': 'ok'}}
         if 'node.sttGlitchRetry' not in previous['report']:
             # Added 2026-12-05 (stt-glitch-retry-install.py); node() installs it right behind the thumbnail directions.
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.sttGlitchRetry': 'ok'}}
@@ -769,6 +772,9 @@ def node():
         note('node.bootHotInstalls', True)
         text = runpy.run_path(str(HERE / 'thumbnail-directions-install.py'))['patch_node'](text)
         note('node.thumbnailDirections', True)
+        # 2026-12-20 owner: thumbnails must always be made - without the reference if that run fails.
+        text = runpy.run_path(str(HERE / 'thumbnail-always-install.py'))['patch_node'](text)
+        note('node.thumbnailAlways', True)
         text = runpy.run_path(str(HERE / 'stt-glitch-retry-install.py'))['patch_node'](text)
         note('node.sttGlitchRetry', True)
         # 2026-12-16 owner: b_roll_video = YouTube first, then the Destockd archive, then the normal fallback chain.
@@ -1051,6 +1057,9 @@ def node():
     note('node.bootHotInstalls', True)
     text = runpy.run_path(str(HERE / 'thumbnail-directions-install.py'))['patch_node'](text)
     note('node.thumbnailDirections', True)
+    # 2026-12-20 owner: thumbnails must always be made - without the reference if that run fails.
+    text = runpy.run_path(str(HERE / 'thumbnail-always-install.py'))['patch_node'](text)
+    note('node.thumbnailAlways', True)
     text = runpy.run_path(str(HERE / 'stt-glitch-retry-install.py'))['patch_node'](text)
     note('node.sttGlitchRetry', True)
     text, _rp_state = runpy.run_path(str(HERE / 'restart-pack-install.py'))['patch_bundle'](text, (target / 'home-siglip.mjs').read_text(encoding='utf-8'))
@@ -1128,11 +1137,13 @@ def ui():
     note('ui.thumbnailDirections', True)
     # 2026-12-11 (owner: "Will das auch in der ui sehen als vultr inkl concurrency usw"): GPU-pod panel
     # (ui/vf-gpu-pods.js); reads GET /api/vf-custom/pods, hides itself while that route is missing.
+    # 2026-12-20 owner: "Entferne auch das vultr ui overlay das nervt" -> the panel is no longer loaded (tag removed when
+    # present; the asset file stays). Back: re-add the <script> tag (?v=gp1) before </head>.
     text, crlf = read(index)
-    if '/assets/vf-gpu-pods.js' not in text and '</head>' in text:
-        text = text.replace('</head>', '    <script type="module" src="/assets/vf-gpu-pods.js?v=gp1"></script>\n</head>', 1)
+    if '/assets/vf-gpu-pods.js' in text:
+        text = re.sub(r'[ \t]*<script type="module" src="/assets/vf-gpu-pods\.js[^"]*"></script>\r?\n?', '', text)
         write(index, text, crlf)
-    note('ui.gpuPods', '/assets/vf-gpu-pods.js' in read(index)[0] and (assets / 'vf-gpu-pods.js').is_file())
+    note('ui.gpuPods', '/assets/vf-gpu-pods.js' not in read(index)[0], 'off (owner 2026-12-20)')
 
 
 if __name__ == '__main__':

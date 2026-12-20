@@ -8,7 +8,11 @@ const MODEL = 'gpt-image-2';
 // ("Transparent background is not supported for this model"; 622 such failures in 48 h, each one
 // fell back to fal). gpt-image-2.5-flare supports it natively, so transparent requests use that model.
 const TRANSPARENT_MODEL = 'gpt-image-2.5-flare';
-const VERSION = 'openai-images-v3';
+const VERSION = 'openai-images-v4';
+// vf-custom:openai-images-v4 (2026-12-19, owner: "Openai original macht aus irgendeinem grund normale gpt 2 image statt 2.5 fixe
+// das"): edits with reference images kept gpt-image-2 (v3 knob editModel; 1054 edits, never one on 2.5). Knob key
+// "editModelTry": "gpt-image-2.5-flare" sends edits with 2.5 first; if OpenAI refuses that model for edits (400/404 naming the
+// model) the same edit is sent once more with editModel (gpt-image-2) and 2.5 edits pause for 6 h. No extra paid call otherwise.
 // vf-custom:openai-images-v3 (2026-12-17, owner: "Finde den weg das umzustellen! Auf 2.5"): the model of a request that is
 // not transparent comes from /data/runtime/vf-openai-images.json {"model", "editModel"} (read per request; allowed ids:
 // gpt-image-2, gpt-image-2.5-flare). "model" = generations without a reference image (scene images, thumbnails),
@@ -18,8 +22,9 @@ const ALLOWED_MODELS = new Set([MODEL, TRANSPARENT_MODEL]);
 function chosenModels(read = file => require('node:fs').readFileSync(file, 'utf8')) {
   try {
     const knob = JSON.parse(read(process.env.VF_OPENAI_IMAGES_KNOB || MODEL_KNOB)) || {};   // env: tests only
-    return { model: ALLOWED_MODELS.has(knob.model) ? knob.model : MODEL, editModel: ALLOWED_MODELS.has(knob.editModel) ? knob.editModel : MODEL };
-  } catch { return { model: MODEL, editModel: MODEL }; }
+    return { model: ALLOWED_MODELS.has(knob.model) ? knob.model : MODEL, editModel: ALLOWED_MODELS.has(knob.editModel) ? knob.editModel : MODEL,
+      editModelTry: ALLOWED_MODELS.has(knob.editModelTry) ? knob.editModelTry : null };
+  } catch { return { model: MODEL, editModel: MODEL, editModelTry: null }; }
 }
 const BASE = 'https://api.openai.com/v1';
 const IMAGE_LIMIT = 20 * 1024 * 1024;
@@ -50,6 +55,16 @@ function sizeRejected(error) {
   try { text += ' ' + JSON.stringify(error?.detail || {}); } catch { /* detail is optional */ }
   return /size|dimension|resolution|width|height/i.test(text);
 }
+
+// v4: OpenAI refused the model itself (not the size) -> 400/404 whose text names the model
+function modelRejected(error) {
+  const status = Number(error?.detail?.status ?? error?.status ?? /^http_(\d+)$/.exec(error?.code || '')?.[1]);
+  if (status !== 400 && status !== 404) return false;
+  let text = String(error?.message || '');
+  try { text += ' ' + JSON.stringify(error?.detail || {}); } catch { /* detail is optional */ }
+  return /model/i.test(text) && !/size|dimension|resolution|width|height/i.test(text);
+}
+const editTry = { offUntil: 0, tried: 0, refused: 0 };
 
 function failure(message, terminal = false) {
   return Object.assign(Error(message), { provider: ID, code: 'openai_image_contract', noRetry: true, ...(terminal ? { noFallback: true } : {}) });
@@ -96,7 +111,11 @@ function createOpenAIImagesRenderer({ request, download, recordUsage, emit = () 
     const hasReferences = (Array.isArray(args.referenceImagePaths) ? args.referenceImagePaths.length : 0)
       + (Array.isArray(args.referenceImageUrls) ? args.referenceImageUrls.length : 0) > 0;
     const pick = route.model === MODEL ? models() : null;
-    const model = args.background === 'transparent' ? TRANSPARENT_MODEL : pick ? (hasReferences ? pick.editModel : pick.model) : route.model;
+    let model = args.background === 'transparent' ? TRANSPARENT_MODEL : pick ? (hasReferences ? pick.editModel : pick.model) : route.model;
+    // v4: edits try the knob's editModelTry first, editModel stays the fallback
+    const fallbackModel = args.background !== 'transparent' && pick && hasReferences && pick.editModelTry && pick.editModelTry !== model
+      && Date.now() >= editTry.offUntil ? model : null;
+    if (fallbackModel) { model = pick.editModelTry; editTry.tried += 1; }
     const key = route.credential?.apiKey;
     if (!key) throw failure('OpenAI Images credential is not configured');
     signal?.throwIfAborted();
@@ -148,9 +167,21 @@ function createOpenAIImagesRenderer({ request, download, recordUsage, emit = () 
       let options = await build(size);
       signal?.throwIfAborted();
       submitted = true;
+      const send = async () => {
+        try { return await request(url, options); } catch (error) {
+          if (!fallbackModel || model === fallbackModel || !modelRejected(error)) throw error;
+          editTry.refused += 1; editTry.offUntil = Date.now() + 6 * 3600000;
+          emit({ jobId, level: 'warn', step: usageMeta.category === 'thumbnails' ? 'thumbnails' : 'image_generation',
+            message: `OpenAI refused ${model} for an edit - sending it once more with ${fallbackModel} (2.5 edits paused 6 h).`, data: { provider: ID, model, fallbackModel } });
+          model = fallbackModel;
+          options = await build(size);
+          signal?.throwIfAborted();
+          return await request(url, options);
+        }
+      };
       let result;
       try {
-        result = await request(url, options);
+        result = await send();
       } catch (error) {
         if (size === LEGACY_SIZE || !sizeRejected(error)) throw error;
         emit({ jobId, level: 'warn', step: usageMeta.category === 'thumbnails' ? 'thumbnails' : 'image_generation',
@@ -158,7 +189,7 @@ function createOpenAIImagesRenderer({ request, download, recordUsage, emit = () 
         size = LEGACY_SIZE;
         options = await build(size);
         signal?.throwIfAborted();
-        result = await request(url, options);
+        result = await send();
       }
       received = true;
       recordUsage({ jobId, provider: ID, model, unit: 'images', quantity: 1, variant: quality,
@@ -188,5 +219,5 @@ function createOpenAIImagesRenderer({ request, download, recordUsage, emit = () 
   };
 }
 
-module.exports = { ID, MODEL, TRANSPARENT_MODEL, VERSION, MODEL_KNOB, ALLOWED_MODELS, chosenModels, LEGACY_SIZE, THUMB_WIDE_SIZE, sizeFor, sizeRejected, nativeWide,
+module.exports = { ID, MODEL, TRANSPARENT_MODEL, VERSION, MODEL_KNOB, ALLOWED_MODELS, chosenModels, LEGACY_SIZE, THUMB_WIDE_SIZE, sizeFor, sizeRejected, nativeWide, modelRejected, editTry,
   createOpenAIImagesRenderer, wrapImageRoutes, wrapThumbnailRoutes };

@@ -449,6 +449,42 @@ process after one ClipVault restart.
 keyframe window ("partial CTA: split produced 2 parts, expected 3") it re-encodes the WHOLE video with one libx264 thread.
 At nice 0 that took 2-4 h on a busy server; R6 now gives it FINAL (-15): 5-9x faster, same settings.
 
+## 6h. Thumbnails always, free legs off thumbnails, max effort, Luna effort (2026-12-20)
+
+**Thumbnails are never missing.** Before: the step "thumbnails" finished as done with 0-2 of 3 thumbnails when the
+reference analysis LLM failed, the reference video was gone or one variant timed out, and nothing retried.
+- `node/thumbnail-always.cjs` (v2, tests `tests/thumbnail-always.test.cjs`): wraps the thumbnail set generator outside the
+  directions wrapper. A run with the reference that throws or makes nothing runs again without the reference
+  (title + script), up to `noRefRetries`, `waitSec` apart. Knob `/data/runtime/vf-thumbnail-always.json`
+  `{enabled, noRefRetries: 2, waitSec: 60}`.
+- Top-up: `globalThis.__vfThumbTopUp.start(jobId)` makes ONLY the missing thumbnails of a finished video (the existing
+  ones stay first; 0 -> the full count). Built from the helpers of the app's own "regenerate thumbnails" function.
+- Installer `thumbnail-always-install.py` (two tail hooks: `thumbnail-always-v1`, `thumbnail-topup-v1`), wired by
+  `dev/wire-thumbnail-always-20261220.py` (apply.py both chains, gates `node.thumbnailAlways`, custom.mjs exports).
+- Hot without restart: `server-ops/rp/thumbnail-always-hot-20261220.mjs` (wraps the step object `run`) and
+  `server-ops/rp/thumbnail-topup-hot-20261220.mjs apply|stats|start <id>|status <id>`.
+- Cron `server-ops/cron.d/vf-thumb-autofix` -> `server-ops/vf-thumb-autofix.py` (every 10 min, max 2 at once, 4 tries
+  30 min apart, then daily; off file `vf-thumb-autofix.off`). `vf-round.py` prints a THUMBNAILS line.
+- Owner rule: thumbnail steps never run on a free leg (they broke there: long answers cut off). Every free-leg knob
+  `vf-<leg>.json` has `skipKinds` with thumbnailPromptWriter, thumbnailBlueprintAnalyzer, thumbnailRanker,
+  thumbnailValidator, thumbnailSfwRewriter.
+- OpenAI direct may make pipeline thumbnails: `/data/runtime/vf-thumbnail-fallback-fix.json` `"openaiImages": true`.
+
+**Free legs at the highest effort** (`surplus-model-keys` v25k): `MAX_EFFORT` (every level -> "max") on the legs whose
+endpoint took `max` in `server-ops/effort-probe-20261220.cjs` (Tenstorrent, TokenRouter, Numes Flash, Apinex). Probe the
+others after their daily quota resets before adding them (Numes rejects xhigh; TokenRouter only none/low/high/max).
+`server-ops/rp/free-legs-hot-20261219.mjs` also swaps a changed effort table into older live legs.
+
+**More free providers:** TokenRouter (`api.tokenrouter.com/v1`, only `deepseek/deepseek-v4.1-flash-1214-free`, text, slow
+~27 s, own effort map). Tested and not used: TokenReply (15 requests/day), Invibuilder (free models need a local signup),
+std.ai.id (no free quota), TeraRouter (free models need $0.55 wallet balance), Clouvia (free models 502/524).
+
+**Luna thinks more** (v25l): knob `/data/runtime/vf-luna-effort.json` `{"enabled": true, "effort": "xhigh"}` sets every
+Surplus Luna leg of the finished chain (after the app's effort caps). Measure with `server-ops/luna-effort-measure.py <min>`
+(cost/h, tokens per call, latency); Luna on Surplus costs almost nothing, the price is latency.
+
+**Other:** the GPU-pod (Vultr) panel is no longer loaded (apply.py strips the script tag; note `ui.gpuPods` = off).
+
 ## 7. Optional server cron: early cleanup
 
 `server-cron/vf-auto-retention.py` removes exactly what the app's own 24 h sweep removes
@@ -632,3 +668,4 @@ list and private folder path to your setup before the first use.
       with `server-ops/thr.py` and follow section 6f.
 - [ ] ClipVault downloads blocked by YouTube (RATE_LIMITED / ANTI_BOT in bulk)? Follow section 6d step by
       step: measure first, ask before the ClipVault restart.
+- [ ] A finished video without 3 thumbnails? Check the THUMBNAILS line of `vf-round.py` and section 6h (top-up, cron).

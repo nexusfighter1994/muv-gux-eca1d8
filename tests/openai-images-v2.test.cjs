@@ -21,7 +21,7 @@ function setup() {
 }
 
 test('version and models', () => {
-  assert.equal(adapter.VERSION, 'openai-images-v3');
+  assert.equal(adapter.VERSION, 'openai-images-v4');
   assert.equal(adapter.MODEL, 'gpt-image-2');
   assert.equal(adapter.TRANSPARENT_MODEL, 'gpt-image-2.5-flare');
 });
