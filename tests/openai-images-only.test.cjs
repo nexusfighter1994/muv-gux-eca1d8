@@ -57,3 +57,17 @@ test('install on a global wraps fetch once, counts, and uninstall restores the o
   g.__vfOpenAIImagesOnly.uninstall();
   assert.equal(g.fetch, original);
 });
+
+test('knob is read only for OpenAI/ChatGPT hosts (2026-12-20)', async () => {
+  let reads = 0;
+  const stats = { blocked: 0, passed: 0, last: null };
+  const inner = async () => new Response('ok');
+  const f = guard.wrap(inner, stats, () => { reads += 1; return true; });
+  await f('https://api.surplus.example/v1/chat/completions', { method: 'POST' });
+  await f('http://127.0.0.1:8093/api/tasks/x/status');
+  assert.equal(reads, 0);
+  const r = await f('https://api.openai.com/v1/chat/completions', { method: 'POST' });
+  assert.equal(r.status, 403);
+  await f('https://chatgpt.com/backend-api/x');
+  assert.equal(reads, 2);
+});

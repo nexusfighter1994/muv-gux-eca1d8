@@ -1,0 +1,19 @@
+// Fast against normal PNG capture of transparent pages, pixel by pixel (graphics-fast-png.py at Home, hyperframes-fast-png-install.py on
+// the server). Run with the node of the release / inside the container after every Chrome change; all differences must be 0.
+import {createRequire} from 'node:module'; import fs from 'node:fs'; import cp from 'node:child_process'; import os from 'node:os'; import path from 'node:path';
+const HOME=process.platform==='win32',G='E:/VidForgeHomeBoost/graphics-releases/20261019-quarantine-g12';
+const BROWSER=process.env.VF_BROWSER||(HOME?G+'/browser/chrome.exe':'/app/render/remotion-engine/remotion/node_modules/.remotion/chrome-headless-shell/linux64/chrome-headless-shell-linux64/chrome-headless-shell');
+const r=createRequire(HOME?G+'/motion-offload/runtime/node_modules/hyperframes/package.json':'/app/node_modules/hyperframes/package.json');
+let pp; for(const n of ['puppeteer-core','puppeteer'])try{pp=r(n);break}catch(e){console.log(n,e.code)}
+const T=fs.mkdtempSync(path.join(os.tmpdir(),'vfpng-')); const b=await pp.launch({executablePath:BROWSER,headless:true,args:['--no-sandbox','--use-angle=swiftshader','--enable-unsafe-swiftshader','--force-color-profile=srgb','--hide-scrollbars']});
+const pages={
+ text:`<div style="position:absolute;left:200px;top:300px;padding:50px;background:rgba(12,18,40,.82);border-radius:28px;box-shadow:0 30px 90px rgba(0,0,0,.55);color:#fff;font:700 84px sans-serif">Umsatz 2026<br><span style="color:#ffb020">+ 48,3 %</span></div><div style="position:absolute;right:160px;top:180px;width:520px;height:640px;background:linear-gradient(135deg,rgba(255,80,40,.9),rgba(80,40,255,.15));filter:blur(3px)"></div>`,
+ verlauf:`<div style="position:absolute;inset:0;background:radial-gradient(circle at 40% 50%,rgba(255,255,255,.95),rgba(255,120,0,.5) 30%,rgba(0,80,255,.12) 60%,rgba(0,0,0,.02) 85%,transparent)"></div><svg style="position:absolute;inset:0" width="1920" height="1080">${Array.from({length:90},(_,i)=>`<circle cx="${(i*197)%1920}" cy="${(i*131)%1080}" r="${20+i%50}" fill="hsla(${i*37%360},80%,60%,${(i%20)/20+.01})"/>`).join('')}</svg>`,
+ leer:`<div style="position:absolute;left:100px;top:900px;color:rgba(255,255,255,.35);font:40px sans-serif">kleine Zeile</div>`};
+for(const [name,html] of Object.entries(pages)){
+  const p=await b.newPage(); await p.setViewport({width:1920,height:1080}); await p.setContent('<html><body style="margin:0;background:transparent">'+html+'</body></html>'); const c=await p.createCDPSession(); await c.send('Emulation.setDefaultBackgroundColorOverride',{color:{r:0,g:0,b:0,a:0}});
+  const shot=async fast=>{const t=[];let d;for(let i=0;i<6;i++){const s=performance.now();d=(await c.send('Page.captureScreenshot',{format:'png',fromSurface:true,captureBeyondViewport:false,optimizeForSpeed:fast,clip:{x:0,y:0,width:1920,height:1080,scale:1}})).data;t.push(performance.now()-s)}const f=path.join(T,name+fast+'.png');fs.writeFileSync(f,Buffer.from(d,'base64'));t.sort((a,b)=>a-b);return [f,t[2],fs.statSync(f).size]};
+  const a=await shot(false),z=await shot(true); const raw=f=>cp.execFileSync('ffmpeg',['-v','error','-i',f,'-f','rawvideo','-pix_fmt','rgba','-'],{maxBuffer:1e8}); const A=raw(a[0]),Z=raw(z[0]); let diff=0,mx=0,am=0,vis=0,semi=0;
+  for(let i=0;i<A.length;i+=4){const al=A[i+3];if(al>0&&al<255)semi++;const da=Math.abs(al-Z[i+3]);if(da)am=Math.max(am,da);let d=0;for(let k=0;k<3;k++){const e=Math.abs(A[i+k]-Z[i+k]);d=Math.max(d,e);vis=Math.max(vis,Math.abs(A[i+k]*al/255-Z[i+k]*Z[i+3]/255))}if(d||da){diff++;mx=Math.max(mx,d)}}
+  console.log(name.padEnd(8),'normal',a[1].toFixed(0),'ms',(a[2]/1e6).toFixed(2),'MB | schnell',z[1].toFixed(0),'ms',(z[2]/1e6).toFixed(2),'MB | halbtransparente Pixel',semi,'| abweichende',diff,'max Farbe',mx,'max Alpha',am,'sichtbar max',vis.toFixed(2)); await p.close();}
+await b.close(); fs.rmSync(T,{recursive:true,force:true});

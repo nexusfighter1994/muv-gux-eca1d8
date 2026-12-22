@@ -164,3 +164,23 @@ test('uninstall restores original Statement.prototype.run and .get', () => {
   assert.deepEqual(getStmt.get('general'), { value_json: '"v2"' });
   cleanup();
 });
+
+test('heartbeat throttle defaults to 30 s and can be changed live (2026-12-20)', () => {
+  const turbo = require(path.join(__dirname, '..', 'node', 'vf-sqlite-turbo.cjs'));
+  let t = 500000;
+  const handle = turbo.install({ Database, now: () => t });
+  try {
+    assert.equal(handle.stats.heartbeatThrottleMs, 30000);
+    const db = new Database(':memory:');
+    db.exec("CREATE TABLE operation_checkpoints (id INTEGER PRIMARY KEY, status TEXT, updated_at TEXT)");
+    db.prepare("INSERT INTO operation_checkpoints VALUES (1, 'running', 'a')").run();
+    const hb = db.prepare(turbo.HEARTBEAT_SQL);
+    assert.equal(hb.run('b', 1).changes, 1);
+    t += 20000; assert.equal(hb.run('c', 1).changes, 0, 'throttled inside 30 s');
+    t += 10000; assert.equal(hb.run('d', 1).changes, 1, 'passes after 30 s');
+    assert.equal(handle.setHeartbeatThrottleMs(5000), 5000);
+    t += 6000; assert.equal(hb.run('e', 1).changes, 1);
+    assert.throws(() => handle.setHeartbeatThrottleMs(-1), RangeError);
+    db.close();
+  } finally { handle.uninstall(); }
+});

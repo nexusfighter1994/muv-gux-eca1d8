@@ -1,0 +1,11 @@
+{
+    "enabled":  true,
+    "smartSoftSlots":  true,
+    "siglipIdleMax":  2,
+    "siglipIdleBonus":  4,
+    "maxGpuCapacity":  20,
+    "verifyEvery":  40,
+    "siglipPort":  18194,
+    "_note":  "2026-11-27 smart dynamic Home GPU utilization: keeps trims on NVENC instead of pegging Home CPU when NVENC has free sessions, and adds +4 bonus GPU slots when SigLIP is idle/light (\u003c=2 active). Set enabled:false or delete file for instant 5s rollback. | 2026-12-21 owner: lowResSpill false = low-res trims stay on NVENC.",
+    "lowResSpill":  false
+}

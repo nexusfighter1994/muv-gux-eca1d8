@@ -199,6 +199,16 @@ def fflow():
         write(runner, patched, crlf)
     print('[vf-custom] fflow.fxWindowUltrafast: ok')
 
+    # FX transition windows: seek to them instead of decoding the whole chunk (fx-seek-decode-install.py, 2026-12-21).
+    try:
+        text, crlf = read(runner)
+        patched = runpy.run_path(str(HERE / 'fx-seek-decode-install.py'))['patch_runner'](text)
+        if patched != text:
+            write(runner, patched, crlf)
+        note('fflow.fxSeek', True)
+    except Exception as error:
+        note('fflow.fxSeek', False, str(error))
+
     # FX transition job budget under CPU load (fx-budget-install.py).
     service = CORE / 'fxtransitions' / 'service.py'
     try:
@@ -651,6 +661,18 @@ def node():
         if 'node.thumbnailAlways' not in previous['report']:
             # Added 2026-12-20 (thumbnail-always-install.py); node() installs it right behind the thumbnail directions.
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.thumbnailAlways': 'ok'}}
+        if 'node.leaderboardOffload' not in previous['report']:
+            # Added 2026-12-20 (leaderboard-offload-install.py); node() installs it right behind the thumbnail safety net.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.leaderboardOffload': 'ok'}}
+        if 'node.searchStatusThrottle' not in previous['report']:
+            # Added 2026-12-20 (search-status-throttle-install.py); node() installs it right behind the leaderboard offload.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.searchStatusThrottle': 'ok'}}
+        if 'node.openspeakerPoll30s' not in previous['report']:
+            # Added 2026-12-21 (openspeaker-poll-30s-install.py); node() installs it right behind the search status throttle.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.openspeakerPoll30s': 'ok'}}
+        if 'node.queueFullStop' not in previous['report']:
+            # Added 2026-12-22 (queue-full-stop-install.py); node() installs it right behind the OpenSpeaker poll.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.queueFullStop': 'ok'}}
         if 'node.sttGlitchRetry' not in previous['report']:
             # Added 2026-12-05 (stt-glitch-retry-install.py); node() installs it right behind the thumbnail directions.
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'node.sttGlitchRetry': 'ok'}}
@@ -660,9 +682,36 @@ def node():
         if 'ui.thumbnailDirections' not in previous['report']:
             # Added 2026-12-04; ui() adds the form field script (ui/vf-thumb-directions.js) to index.html.
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'ui.thumbnailDirections': 'ok'}}
+        if 'render.remotionPreset' not in previous['report']:
+            # Added 2026-12-22 (remotion-encoder-preset-install.py); ui() patches the Remotion engine's encoder-threads.mjs.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'render.remotionPreset': 'ok'}}
+        if 'render.remotionShm' not in previous['report']:
+            # Added 2026-12-22 (remotion-shm-install.py); ui() patches the browser start of @remotion/renderer.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'render.remotionShm': 'ok'}}
+        if 'render.smallWindow' not in previous['report']:
+            # Added 2026-12-22 (hyperframes-small-window-install.py); ui() patches node_modules/hyperframes/dist/cli.js.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'render.smallWindow': 'ok'}}
+        if 'render.validateExit' not in previous['report']:
+            # Added 2026-12-22 (hyperframes-validate-exit-install.py); ui() patches node_modules/hyperframes/dist/cli.js.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'render.validateExit': 'ok'}}
+        if 'siglip.segmentAbandon' not in previous['report']:
+            # Added 2026-12-22 (segment-abandon-install.py); ui() patches the SigLIP engine's api.py and segment.py.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'siglip.segmentAbandon': 'ok'}}
+        if 'render.hyperframesShm' not in previous['report']:
+            # Added 2026-12-22 (hyperframes-shm-install.py); ui() patches node_modules/hyperframes/dist/cli.js.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'render.hyperframesShm': 'ok'}}
+        if 'render.fastPng' not in previous['report']:
+            # Added 2026-12-21 (hyperframes-fast-png-install.py); ui() patches node_modules/hyperframes/dist/cli.js.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'render.fastPng': 'ok'}}
+        if 'ui.segmentRate' not in previous['report']:
+            # Added 2026-12-21 (segment-rate-install.py); ui() adds the segments-per-minute display to index.html.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'ui.segmentRate': 'ok'}}
         if 'fflow.fxEncodeWait' not in previous['report']:
             # Python-side hook added 2026-11-09; fflow() installs it, older reports predate it.
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'fflow.fxEncodeWait': 'ok'}}
+        if 'fflow.fxSeek' not in previous['report']:
+            # Added 2026-12-21 (fx-seek-decode-install.py); fflow() patches fxtransitions/runner.py.
+            prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'fflow.fxSeek': 'ok'}}
         if 'fflow.fxBudget' not in previous['report']:
             # Python-side hook added 2026-11-10; fflow() installs it, older reports predate it.
             prior_contract = {**prior_contract, 'report': {**prior_contract['report'], 'fflow.fxBudget': 'ok'}}
@@ -775,6 +824,18 @@ def node():
         # 2026-12-20 owner: thumbnails must always be made - without the reference if that run fails.
         text = runpy.run_path(str(HERE / 'thumbnail-always-install.py'))['patch_node'](text)
         note('node.thumbnailAlways', True)
+        # 2026-12-20 owner: the daily leaderboard statistics froze the API 162 s - its SQL now runs in a child process.
+        text = runpy.run_path(str(HERE / 'leaderboard-offload-install.py'))['patch_node'](text)
+        note('node.leaderboardOffload', True)
+        # 2026-12-20 owner: image search status polls (1/s per task) filled the API main thread during search backlogs.
+        text = runpy.run_path(str(HERE / 'search-status-throttle-install.py'))['patch_node'](text)
+        note('node.searchStatusThrottle', True)
+        # 2026-12-21: OpenSpeaker status poll waited 15 min after one network error; now 30 s (outage allowance unchanged).
+        text = runpy.run_path(str(HERE / 'openspeaker-poll-30s-install.py'))['patch_node'](text)
+        note('node.openspeakerPoll30s', True)
+        # 2026-12-22: the dispatcher went through all waiting videos although the active-video limit was reached (2-4 s API stalls).
+        text = runpy.run_path(str(HERE / 'queue-full-stop-install.py'))['patch_node'](text)
+        note('node.queueFullStop', True)
         text = runpy.run_path(str(HERE / 'stt-glitch-retry-install.py'))['patch_node'](text)
         note('node.sttGlitchRetry', True)
         # 2026-12-16 owner: b_roll_video = YouTube first, then the Destockd archive, then the normal fallback chain.
@@ -1060,6 +1121,18 @@ def node():
     # 2026-12-20 owner: thumbnails must always be made - without the reference if that run fails.
     text = runpy.run_path(str(HERE / 'thumbnail-always-install.py'))['patch_node'](text)
     note('node.thumbnailAlways', True)
+    # 2026-12-20 owner: the daily leaderboard statistics froze the API 162 s - its SQL now runs in a child process.
+    text = runpy.run_path(str(HERE / 'leaderboard-offload-install.py'))['patch_node'](text)
+    note('node.leaderboardOffload', True)
+    # 2026-12-20 owner: image search status polls (1/s per task) filled the API main thread during search backlogs.
+    text = runpy.run_path(str(HERE / 'search-status-throttle-install.py'))['patch_node'](text)
+    note('node.searchStatusThrottle', True)
+    # 2026-12-21: OpenSpeaker status poll waited 15 min after one network error; now 30 s (outage allowance unchanged).
+    text = runpy.run_path(str(HERE / 'openspeaker-poll-30s-install.py'))['patch_node'](text)
+    note('node.openspeakerPoll30s', True)
+    # 2026-12-22: the dispatcher went through all waiting videos although the active-video limit was reached (2-4 s API stalls).
+    text = runpy.run_path(str(HERE / 'queue-full-stop-install.py'))['patch_node'](text)
+    note('node.queueFullStop', True)
     text = runpy.run_path(str(HERE / 'stt-glitch-retry-install.py'))['patch_node'](text)
     note('node.sttGlitchRetry', True)
     text, _rp_state = runpy.run_path(str(HERE / 'restart-pack-install.py'))['patch_bundle'](text, (target / 'home-siglip.mjs').read_text(encoding='utf-8'))
@@ -1135,6 +1208,57 @@ def ui():
     if patched != text:
         write(index, patched, crlf)
     note('ui.thumbnailDirections', True)
+    # 2026-12-21 (owner: "ui overlay ... mit den segmenten pro minute"): ui/vf-segment-rate.js + link to the cron's file.
+    segment_rate = runpy.run_path(str(HERE / 'segment-rate-install.py'))
+    text, crlf = read(index)
+    patched = segment_rate['patch_html'](text)
+    if patched != text:
+        write(index, patched, crlf)
+    segment_rate['link'](PUBLIC)
+    note('ui.segmentRate', True)
+    # 2026-12-21: transparent animation frames with the fast, still lossless PNG level (hyperframes-fast-png-install.py).
+    cli = Path('/app/node_modules/hyperframes/dist/cli.js')
+    text, crlf = read(cli)
+    patched = runpy.run_path(str(HERE / 'hyperframes-fast-png-install.py'))['patch'](text)
+    if patched != text:
+        write(cli, patched, crlf)
+    note('render.fastPng', True)
+    # 2026-12-22: animation renders draw the unseen browser window only 200x200 (hyperframes-small-window-install.py).
+    text, crlf = read(cli)
+    patched = runpy.run_path(str(HERE / 'hyperframes-small-window-install.py'))['patch'](text)
+    if patched != text:
+        write(cli, patched, crlf)
+    note('render.smallWindow', True)
+    # 2026-12-22: `hyperframes validate` ends (and waits 60 s, not 10 s) when the page does not load (hyperframes-validate-exit-install.py).
+    text, crlf = read(cli)
+    patched = runpy.run_path(str(HERE / 'hyperframes-validate-exit-install.py'))['patch'](text)
+    if patched != text:
+        write(cli, patched, crlf)
+    note('render.validateExit', True)
+    # 2026-12-22: the browser of an animation render keeps its frame buffers in RAM, not on the disk (hyperframes-shm-install.py).
+    text, crlf = read(cli)
+    patched = runpy.run_path(str(HERE / 'hyperframes-shm-install.py'))['patch'](text)
+    if patched != text:
+        write(cli, patched, crlf)
+    note('render.hyperframesShm', True)
+    # 2026-12-22: the SigLIP engine drops subject cut-outs whose caller gave up instead of computing them (segment-abandon-install.py).
+    runpy.run_path(str(HERE / 'segment-abandon-install.py'))['patch_tree'](Path(os.environ.get('VF_SIGLIP_APP', '/app/engines/siglip/app')))
+    note('siglip.segmentAbandon', True)
+    # 2026-12-22 (night round "maximale segmente pro minute"): Remotion clips use x264 superfast instead of medium: CPU -60 %,
+    # SSIM to the frames slightly better, bigger files. Knob /data/runtime/vf-remotion-preset ("off" = Remotion's default).
+    threads = DIST.parent.parent / 'render/remotion-engine/remotion/encoder-threads.mjs'
+    text, crlf = read(threads)
+    patched = runpy.run_path(str(HERE / 'remotion-encoder-preset-install.py'))['patch'](text)
+    if patched != text:
+        write(threads, patched, crlf)
+    note('render.remotionPreset', True)
+    shm = runpy.run_path(str(HERE / 'remotion-shm-install.py'))['patch']  # browser buffers in /dev/shm (2026-12-22)
+    for name in ('dist/esm/index.mjs', 'dist/browser/BrowserRunner.js'):
+        path = Path('/app/render/remotion-engine/remotion/node_modules/@remotion/renderer') / name
+        old = path.read_text(encoding='utf-8'); new = shm(old)
+        if new != old:
+            path.write_text(new, encoding='utf-8')
+    note('render.remotionShm', True)
     # 2026-12-11 (owner: "Will das auch in der ui sehen als vultr inkl concurrency usw"): GPU-pod panel
     # (ui/vf-gpu-pods.js); reads GET /api/vf-custom/pods, hides itself while that route is missing.
     # 2026-12-20 owner: "Entferne auch das vultr ui overlay das nervt" -> the panel is no longer loaded (tag removed when

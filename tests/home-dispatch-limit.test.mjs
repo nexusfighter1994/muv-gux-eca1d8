@@ -23,7 +23,7 @@ test('offline, zero capacity and stale health never admit work', () => {
 });
 test('invalid limits do not enlarge automatic capacity', () => {
   const health={ready:true,capacity:32,checkedAt:1000};
-  for(const limit of [undefined,-1,51,1.5,'40',NaN])
+  for(const limit of [undefined,-1,121,1.5,'40',NaN])
     assert.equal(mod.dispatchCapacity(health,limit,2000),32);
   assert.equal(mod.dispatchCapacity(health,20,2000),20);
 });
@@ -68,4 +68,24 @@ test('scopes parked in server recovery add bounded dispatch slots', () => {
   assert.equal(mod.recoveryPending(many),mod.MAX_RECOVERY_EXTRA);
   assert.equal(mod.recoveryPending(undefined),0);
   assert.equal(mod.dispatchCapacity({...health,ready:false},40,Date.now(),5),0);
+});
+
+test('over 50 (2026-12-21): slots up to 120, bounded by Home slots x prefetch', () => {
+  const health={ready:true,capacity:29,checkedAt:1000};
+  assert.equal(mod.rawDispatchCapacity(health,72,2000,0,2),58,'prefetch 2: 29 x 2');
+  assert.equal(mod.rawDispatchCapacity(health,72,2000,0,3),72,'prefetch 3 lets 72 through');
+  assert.equal(mod.rawDispatchCapacity(health,100,2000,0,4),100);
+  assert.equal(mod.rawDispatchCapacity(health,72,2000,0,9),58,'invalid prefetch -> 2');
+  assert.equal(mod.MAX_DISPATCH,120);
+});
+test('limit file prefetch is read with the slots', () => {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vf-dispatch-'));
+  const file=path.join(dir,'limit.json');let now=1000;
+  try {
+    fs.writeFileSync(file,JSON.stringify({slots:72,prefetch:3}));
+    const read=mod.createLimitReader({file,now:()=>now});
+    assert.equal(read(),72);assert.equal(read.prefetch,3);
+    fs.writeFileSync(file,JSON.stringify({slots:72,prefetch:7}));now+=1100;
+    assert.equal(read(),72);assert.equal(read.prefetch,null);
+  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
 });

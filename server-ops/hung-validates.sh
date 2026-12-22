@@ -1,0 +1,3 @@
+date -u +%T
+for p in $(pgrep -f "hyperframes validate"); do [ -d /proc/$p ] || continue; echo "== $p alt $(ps -o etimes= -p $p)s cpu $(ps -o times= -p $p)s | $(tr '\0' ' ' < /proc/$p/cmdline | cut -c60-330)"
+ echo "   cwd $(readlink /proc/$p/cwd) wchan $(cat /proc/$p/wchan)"; for c in $(pgrep -P $p); do echo "   Kind $c alt $(ps -o etimes= -p $c)s cpu $(ps -o times= -p $c)s $(ps -o stat= -p $c) $(tr '\0' ' ' < /proc/$c/cmdline | cut -c1-120) $(tr '\0' '\n' < /proc/$c/cmdline | grep -E 'window-size|dev-shm|user-data' | tr '\n' ' ')"; for g in $(pgrep -P $c); do echo "      $g cpu $(ps -o times= -p $g)s $(ps -o stat= -p $g) $(tr '\0' '\n' < /proc/$g/cmdline | grep -E '^--type' | head -1)"; done; done; done

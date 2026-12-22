@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import {verify,MAX} from './worker.mjs';
+import {MAX} from './worker.mjs';
+import {verifyReceived as verify} from './verify-once.mjs'; // 2026-12-21: Home decoded it, SHA-256 matches: header check + every 20th decoded
 import remoteActive from '../remote-active.cjs';
 import {sendWithBusyRetry} from './busy-retry.mjs';
 // Same limits as alpha-hook.mjs: Home rejects deadlines above 10 min; a share beyond the deadline still leaves time to receive.

@@ -1,0 +1,4 @@
+# vf-segment-guard (22.12.2026): ends a hung subject cut-out in the server SigLIP engine; log /var/log/vf-segment-guard.log
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+*/5 * * * * root /usr/bin/flock -n /run/vf-segment-guard.lock /usr/bin/python3 /opt/aufsetzen/claude-watch/vf-segment-guard.py >/dev/null 2>&1

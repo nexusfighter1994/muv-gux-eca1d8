@@ -814,7 +814,8 @@ async def try_offload(command, timeout=None, expected_duration=None, cancellatio
             return None
         select_gpu_policy(payload, output, health)
         gpu_free = (payload.get('gpuEligible') or payload.get('gpuPolicy')) and health.get('gpuBusy', 0) < health.get('gpuCapacity', 0)
-        if not gpu_free and health.get('cpuBusy', 0) >= health.get('cpuCapacity', 0) and not home_scoped():
+        if (not gpu_free and health.get('cpuBusy', 0) >= health.get('cpuCapacity', 0) and health.get('shortCpuFree') is not True
+                and not home_scoped()):  # shortCpuFree: short-slots-v1, 2026-12-21
             return note_decline('home cpu/gpu slots full')
 
         async def execute_remote():

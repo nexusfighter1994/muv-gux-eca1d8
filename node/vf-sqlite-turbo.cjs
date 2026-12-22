@@ -32,12 +32,15 @@ function isPlainSettingsRow(row) {
 
 function install({
   Database,
-  heartbeatThrottleMs = 10000,
+  // 2026-12-20: 10 s -> 30 s. ~460 running operations wrote 46 heartbeats/s (~6 % of the API main thread); the app's
+  // chunkRender stall check (cjo) waits minutes without progress, so 30 s is safe. Live: api.setHeartbeatThrottleMs(ms).
+  heartbeatThrottleMs: heartbeatThrottleInit = 30000,
   settingsTtlMs = 1000,
   now = Date.now,
   dbNameSuffix = 'vidforge.db',
 } = {}) {
   if (globalThis.__vfSqliteTurbo?.active) return globalThis.__vfSqliteTurbo;
+  let heartbeatThrottleMs = heartbeatThrottleInit;
   if (typeof Database !== 'function') {
     throw new TypeError('vf-sqlite-turbo install requires better-sqlite3 Database constructor');
   }
@@ -266,7 +269,15 @@ function install({
     }
   }
 
-  const api = { active: true, stats, uninstall, clearCaches };
+  function setHeartbeatThrottleMs(ms) {
+    const v = Number(ms);
+    if (!Number.isFinite(v) || v < 0 || v > 120000) throw new RangeError('heartbeat throttle must be 0..120000 ms');
+    heartbeatThrottleMs = v;
+    stats.heartbeatThrottleMs = v;
+    return v;
+  }
+
+  const api = { active: true, stats, uninstall, clearCaches, setHeartbeatThrottleMs };
   globalThis.__vfSqliteTurbo = api;
   return api;
 }

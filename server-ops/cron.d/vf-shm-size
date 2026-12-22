@@ -1,0 +1,2 @@
+# vf-shm-size (22.12.2026): keeps the 3 GB memory area for the infographic browsers after a container change
+* * * * * root /opt/aufsetzen/claude-watch/vf-shm-size.sh

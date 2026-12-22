@@ -66,6 +66,13 @@ if (process.env.VIDFORGE_CHUNK_RENDER_TIMEOUT_MS == null || String(process.env.V
 if (process.env.VIDFORGE_IMAGE_SEARCH_DEADLINE_MS == null || String(process.env.VIDFORGE_IMAGE_SEARCH_DEADLINE_MS).trim() === '') {
   process.env.VIDFORGE_IMAGE_SEARCH_DEADLINE_MS = String(60 * 60e3);
 }
+// 21.12.2026 (owner: "Schau ob das fuer uns relevant ist", finding from the test VidForge): a second, shorter limit counts
+// from the moment a search task starts processing (VF_IMAGE_SEARCH_PROCESSING_TIMEOUT_MS, stock 4 min); when it runs out the
+// API cancels the task ("search task stuck in processing") and throws away the images already found -> AI still. Our guard
+// saw such tasks under load (up to 8 at once). 10 min; the overall deadline above stays 60 min.
+if (process.env.VF_IMAGE_SEARCH_PROCESSING_TIMEOUT_MS == null || String(process.env.VF_IMAGE_SEARCH_PROCESSING_TIMEOUT_MS).trim() === '') {
+  process.env.VF_IMAGE_SEARCH_PROCESSING_TIMEOUT_MS = String(10 * 60e3);
+}
 // clipvault-search-hold-v1 (2026-12-16): switch off the bundle's ClipVault search pause (threshold 0) unless the
 // environment sets it; the pause refused every footage search for up to 35 min while ClipVault was only slow and
 // sent whole videos' b-roll to pictures. See clipvault-search-hold.cjs.

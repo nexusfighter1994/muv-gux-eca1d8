@@ -16,10 +16,10 @@ Read-only except: it re-installs the API monitor (rp/apimon-install.js, a plain 
 import base64, json, os, re, subprocess, sys, time
 W = "/opt/aufsetzen/claude-watch"; C = "aufsetzen-vidforge"; BASE = W + "/fixes-baseline.json"; SRC = "/opt/aufsetzen/vf-custom/node"
 # handles that exist only for a test or a diagnosis, or that code creates on first use: never required
-OPTIONAL = {"__vfAnyTrace", "__vfApiMon", "__vfAnyUnpin", "__vfSqlSweep", "__vfHomeSiglip503Retry", "__vfMattePrimary", "__vfRunpodOffers"}
+OPTIONAL = {"__vfQueueFullStop", "__vfTokenrouterPause", "__vfAnyTrace", "__vfApiMon", "__vfAnyUnpin", "__vfSqlSweep", "__vfHomeSiglip503Retry", "__vfMattePrimary", "__vfRunpodOffers", "__vfDispatchLimitBefore", "__vfBlackCap"}
 JS = r"""(() => { const G = globalThis; const names = Object.keys(G).filter(k => /^__vf/.test(k)).sort();
   const relay = AbortSignal.any && AbortSignal.any.__vfAnyRelay; const boot = G.__vfBootHotInstalls || {};
-  const checks = { openaiImagesOnly: !!(G.__vfOpenAIImagesOnly && G.fetch && G.fetch.__vfOpenAIImagesOnly), unpin: !!(G.__vfAnyUnpin || (relay && relay.stats && 'unpinned' in relay.stats)),
+  const checks = { openaiImagesOnly: !!(G.__vfOpenAIImagesOnly && (() => { let f = G.fetch; for (let i = 0; f && i < 12; i++) { if (f.__vfOpenAIImagesOnly) return true; f = f.original; } return false; })()), unpin: !!(G.__vfAnyUnpin || (relay && relay.stats && 'unpinned' in relay.stats)),
     laneRelease: !!G.__vfLaneRelease, homeImageShare: !!G.__vfHomeImageShare,
     remoteAdmit: !!(G.__vfRemoteAdmit && G.__vfRemoteAdmit.installed),
     ramGate: typeof G.__vfRealHeadroom === 'function', sqlSweep: !!((G.__vfSqlSweep && G.__vfSqlSweep.on) || /v3\.[3-9]/.test((G.__vfQueueTurbo && G.__vfQueueTurbo.stats && G.__vfQueueTurbo.stats.version) || '')),
@@ -45,7 +45,7 @@ def live():
     smark = sorted(set(m.rstrip('.') for m in sh("docker exec %s sh -c \"grep -rhoE 'vf-custom:[A-Za-z0-9._-]+' /app/engines/search/app --include=*.py\"" % C, 60).split()))
     # 2026-12-17: the Remotion infographic patches (timeline cue, heading, early start, chart values) live in its sources,
     # and the prebundle must match them: a stale one makes every infographic render bundle webpack again.
-    rmark = sorted(set(m.rstrip('.') for m in sh("docker exec %s sh -c \"grep -rhoE 'vf-custom:[A-Za-z0-9._-]+' /app/render/remotion-engine/remotion/src /app/render/remotion-engine/remotion/render.mjs\"" % C, 60).split()))
+    rmark = sorted(set(m.rstrip('.') for m in sh("docker exec %s sh -c \"grep -rhoE 'vf-custom:[A-Za-z0-9._-]+' /app/render/remotion-engine/remotion/src /app/render/remotion-engine/remotion/render.mjs /app/render/remotion-engine/remotion/encoder-threads.mjs /app/node_modules/hyperframes/dist/cli.js /app/engines/siglip/app/api.py /app/engines/siglip/app/segment.py /app/render/remotion-engine/remotion/node_modules/@remotion/renderer/dist/esm/index.mjs\"" % C, 60).split()))
     pjs = 'import {computeSourceHash,findPrebundle} from "/app/render/remotion-engine/remotion/bundle-cache.mjs"; const r=findPrebundle({sourceHash:computeSourceHash()}); console.log(r.dir ? "ok" : "stale " + r.reason);'
     pre = sh("docker exec %s sh -c 'echo %s | base64 -d | timeout 40 node --input-type=module -'" % (C, base64.b64encode(pjs.encode()).decode()), 60)
     state.update(markers=markers, dist=dist, src=src, smarkers=smark, rmarkers=rmark, prebundle=pre)

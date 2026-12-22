@@ -4,6 +4,9 @@
 # - libx264: rewrite -preset medium -> -preset veryfast (preserving -crf, bt709, yuv420p, -bf 0, -x264-params)
 #            and inject -threads 2 if -threads is not already present.
 # - prores_ks: preserve all alpha/4444 flags and inject -threads 3 if -threads is not already present.
+#              2026-12-21 prores-q4: without a rate setting prores_ks searches the quantizer per slice (~30 cpu-s for 3 s of
+#              film); a fixed fine one (-qscale:v 4) needs ~5: alpha identical, SSIM as seen 0.99998, file -17 %.
+#              Off: touch /data/runtime/vf-prores-q4.off
 # - all other invocations: pass all arguments verbatim to /usr/bin/ffmpeg.
 set -u
 
@@ -12,6 +15,7 @@ FFMPEG_BIN="/usr/bin/ffmpeg"
 has_x264=0
 has_prores=0
 has_threads=0
+has_quant=0
 
 args=("$@")
 n=${#args[@]}
@@ -21,6 +25,9 @@ for ((i=0; i<n; i++)); do
   case "$a" in
     -threads|-threads:v|-threads:0)
       has_threads=1
+      ;;
+    -qscale*|-q:v*|-b:v*|-bits_per_mb)
+      has_quant=1
       ;;
     -c:v|-c:v:0|-vcodec)
       if (( i + 1 < n )); then
@@ -60,6 +67,9 @@ for ((i=0; i<n; i++)); do
     fi
   fi
   out+=("$a")
+  if (( has_prores == 1 && has_quant == 0 )) && [[ "$a" == "prores_ks" && ! -e "${VF_PRORES_Q4_OFF:-/data/runtime/vf-prores-q4.off}" ]]; then
+    out+=("-qscale:v" "4")
+  fi
 done
 
 if [[ "${HF_FFMPEG_VPS_DRY_RUN:-0}" == "1" ]]; then

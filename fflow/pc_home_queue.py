@@ -47,7 +47,9 @@ def home_worker_capacity():
     try:
         value=json.loads(Path('/data/runtime/pc-home-admission.json').read_text())
         extra=value.get('extra')
-        if type(extra) is int and 0<=extra<=50:return max(1,extra)
+        # vf-custom:home-limit-over50-v1 (2026-12-21): a limit above 50 (48 slots + running recoveries, e.g. 53) was treated
+        # as invalid and became 1: one Home job ran while 28 waited and 28 consumers were idle (18:50Z, 40 s).
+        if type(extra) is int and extra>=0:return max(1,min(120,extra))
     except (OSError,ValueError,TypeError):pass
     return 1
 

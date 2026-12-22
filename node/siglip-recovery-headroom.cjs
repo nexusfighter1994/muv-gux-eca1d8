@@ -47,10 +47,26 @@ function defaultGetBuffers() {
 // Allow two full 25-request recovery waves without occupying new Home places.
 // Total contexts stay capped at gpuCap + prefetch + ocrCap + 50; native permits remain six, server cap unchanged.
 const RECOVERY_HEADROOM=50;
+// v6 (2026-12-21, owner: "Dannn fixe es!"): one video whose thumbnails were gone (resumed from saved work) held ALL 73
+// scopes in native recovery; Home SigLIP got 0 requests, 941 waiters of every other video starved, segments 4/min.
+// A job with `cap` scopes recovering gets no new scope until one ends; other jobs keep the rest.
+// Runtime value: /data/runtime/vf-siglip-job-recovery-cap.json {"cap":12}, 1-60; missing or invalid = 12.
+const JOB_RECOVERY_CAP_FILE=process.env.VF_SIGLIP_JOB_RECOVERY_CAP_FILE||'/data/runtime/vf-siglip-job-recovery-cap.json';
+function createJobRecoveryCap({file=JOB_RECOVERY_CAP_FILE,now=Date.now,read=path=>fs.readFileSync(path,'utf8')}={}) {
+  let checked=-Infinity,cap=12;
+  return ()=>{
+    const t=now();
+    if(t-checked>=10000){
+      checked=t;
+      try{const value=JSON.parse(read(file)).cap;cap=Number.isInteger(value)&&value>=1&&value<=60?value:12;}catch{cap=12;}
+    }
+    return cap;
+  };
+}
 function install(queue,{getState,getCapacity,claim,scopes,isAborted=()=>false,newNonce=randomUUID,
   getOcrCapacity=defaultOcrCapacity,getBuffers=defaultGetBuffers,prefetchRatio=DEFAULT_PREFETCH_RATIO,
-  markExistingCandidatesAsOcr=false}) {
-  if(queue.__vfRecoveryHeadroom?.version===5)return queue;
+  markExistingCandidatesAsOcr=false,jobRecoveryCap=createJobRecoveryCap()}) {
+  if(queue.__vfRecoveryHeadroom?.version===6)return queue;
   if(!(scopes instanceof Map))throw Error('SigLIP scope registry required');
   const previous=queue.__vfRecoveryHeadroom||null;
   const originalDrain=queue.drain,originalStats=queue.stats;
@@ -83,6 +99,9 @@ function install(queue,{getState,getCapacity,claim,scopes,isAborted=()=>false,ne
     &&!isOcrWaiter(w)&&!isAborted(w.jobId)&&!w.signal?.aborted;
   const eligibleOcr=w=>w.resourceKey==='siglip'&&w.homeKind==='siglip-home-candidate'
     &&isOcrWaiter(w)&&!isAborted(w.jobId)&&!w.signal?.aborted;
+  let jobSkips=0;
+  const recoveringByJob=()=>{const m=new Map();for(const s of scopes.values())if(s&&s.recovering)m.set(s.jobId,(m.get(s.jobId)||0)+1);return m;};
+  const underJobCap=(byJob,cap)=>w=>{if((byJob.get(w.jobId)||0)<cap)return true;jobSkips++;return false;};
   const byPriority=(a,b)=>a.priority<b.priority?-1:a.priority>b.priority?1:a.seq-b.seq;
   const admit=(w,isOcr)=>{
     const scope={jobId:w.jobId,nonce:newNonce(),kind:'siglip-embed',resourceKey:'siglip',
@@ -107,6 +126,7 @@ function install(queue,{getState,getCapacity,claim,scopes,isAborted=()=>false,ne
         if(gpu.length>=gpuCap&&preparingCount>=prefetch+Math.max(0,gpuCap-submittedCount))break;
         const w=getState().waiters.filter(eligibleGpu)
           .filter(w=>w.homeKind!=='siglip-home-candidate'||gpuCandidates()<candidateCap())
+          .filter(underJobCap(recoveringByJob(),jobRecoveryCap()))
           .sort(byPriority)[0];
         if(!w)break;
         admit(w,false);
@@ -114,7 +134,7 @@ function install(queue,{getState,getCapacity,claim,scopes,isAborted=()=>false,ne
         maxScopes=gpuCap+prefetch+ocrCap+RECOVERY_HEADROOM;
       }
       while(ocrScopes().length<ocrCap&&scopes.size<maxScopes) {
-        const w=getState().waiters.filter(eligibleOcr).sort(byPriority)[0];
+        const w=getState().waiters.filter(eligibleOcr).filter(underJobCap(recoveringByJob(),jobRecoveryCap())).sort(byPriority)[0];
         if(!w)break;
         admit(w,true);
       }
@@ -130,9 +150,10 @@ function install(queue,{getState,getCapacity,claim,scopes,isAborted=()=>false,ne
       gpuQueued:waiters.filter(eligibleGpu).length,ocrQueued:waiters.filter(eligibleOcr).length,
       candidateActive:gpuCandidates(),preparing:gpu.length-submitted,submitted,
       prefetchCap:prefetch,prefetchActive:Math.max(0,gpu.length-gpuCap),
-      recoveryHeadroom:RECOVERY_HEADROOM,totalCapacity:gpuCap+prefetch+ocrCap+RECOVERY_HEADROOM,candidateCap:candidateCap()};
+      recoveryHeadroom:RECOVERY_HEADROOM,totalCapacity:gpuCap+prefetch+ocrCap+RECOVERY_HEADROOM,candidateCap:candidateCap(),
+      jobRecoveryCap:jobRecoveryCap(),jobRecoverySkips:jobSkips,recoveringByJob:Object.fromEntries([...recoveringByJob()].map(([k,v])=>[String(k).slice(0,8),v]))};
   };
-  const handle={version:5,originalDrain,originalStats,previous,restore(){
+  const handle={version:6,originalDrain,originalStats,previous,restore(){
     if(queue.drain!==drain||queue.stats!==stats)throw Error('SigLIP headroom ownership changed');
     queue.drain=originalDrain;queue.stats=originalStats;
     if(previous)queue.__vfRecoveryHeadroom=previous;else delete queue.__vfRecoveryHeadroom;
@@ -142,4 +163,4 @@ function install(queue,{getState,getCapacity,claim,scopes,isAborted=()=>false,ne
   queue.__vfRecoveryHeadroom=handle;
   return queue;
 }
-module.exports={RECOVERY_HEADROOM,DEFAULT_PREFETCH_RATIO,install,createCandidateCap,defaultOcrCapacity,defaultGetBuffers};
+module.exports={RECOVERY_HEADROOM,DEFAULT_PREFETCH_RATIO,install,createCandidateCap,createJobRecoveryCap,defaultOcrCapacity,defaultGetBuffers};

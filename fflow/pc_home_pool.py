@@ -34,13 +34,30 @@ def control_ceiling(control,now_ms):
     return max(0,min(50,extra))
 
 
+# vf-custom:pool-warm-knob-v2 (2026-12-21, owner: "server muss mehr tun und das warten verringern!"): the pool kept 2
+# consumers in reserve and shrank after 30 s, so after every lull it had to start dozens of python processes on a full
+# server: Home trims waited 9.9 s on average, p90 41 s, up to 75 s in a burst (server-side jobs start within 0.3 s).
+# Read every pass from /data/runtime/pc-home-pool-warm.json {"warm": 2-12, "min": 0-40, "shrinkAfter": 30-1800};
+# min = consumers kept even when idle (never above the ceiling). Missing or invalid = the old values 2 / 0 / 30.
+WARM_FILE=Path('/data/runtime/pc-home-pool-warm.json')
+POOL_KNOBS={'warm':(2,2,12),'min':(0,0,40),'shrinkAfter':(30,30,1800)}
+
+
+def read_pool_knobs(path=None):
+    try:raw=json.loads((path or WARM_FILE).read_text())
+    except (OSError,ValueError):raw=None
+    if not isinstance(raw,dict):raw={}
+    return {k:raw[k] if type(raw.get(k)) is int and lo<=raw[k]<=hi else default
+            for k,(default,lo,hi) in POOL_KNOBS.items()}
+
+
 class ElasticHomePoolTarget:
     def __init__(self,warm=2,shrink_after=30):
-        self.warm=warm;self.shrink_after=shrink_after
+        self.warm=warm;self.shrink_after=shrink_after;self.minimum=0
         self.target=0;self.low_since=None;self.low_peak=0
 
     def update(self,ceiling,active,now):
-        desired=min(ceiling,max(0,active)+self.warm) if ceiling else 0
+        desired=min(ceiling,max(self.minimum,max(0,active)+self.warm)) if ceiling else 0
         if self.target>ceiling or desired>=self.target:
             self.target=desired if self.target<=ceiling else ceiling
             self.low_since=None;self.low_peak=0
@@ -174,6 +191,8 @@ async def manage():
         # Retiring workers that still encode are real load: a short lull (e.g. a tunnel reconnect)
         # must not shrink the pool below its work and starve Home admission (readyWorkers).
         active=len(busy)
+        knobs=read_pool_knobs()
+        policy.warm,policy.minimum,policy.shrink_after=knobs['warm'],knobs['min'],knobs['shrinkAfter']
         target=policy.update(ceiling,active,time.monotonic())
         if time.monotonic()>=next_start:
             for _ in range(children_to_start(list(children),target,intentional_stops,ceiling)):
@@ -195,7 +214,7 @@ async def manage():
             try:child.send_signal(signal.SIGTERM)
             except ProcessLookupError:pass
         status={'mode':'home-only','ready':True,'pid':os.getpid(),'checkedAt':int(time.time()*1000),
-                'target':target,'workers':len(children),'pids':sorted(children),'nativeTargetUnchanged':True,
+                'target':target,'warm':policy.warm,'min':policy.minimum,'shrinkAfter':policy.shrink_after,'workers':len(children),'pids':sorted(children),'nativeTargetUnchanged':True,
                 'ceiling':ceiling,'activeWorkers':len(set(children)&owners),
                 'retiringPids':sorted(intentional_stops),
                 'readyWorkers':len((set(children)&registered)-intentional_stops),

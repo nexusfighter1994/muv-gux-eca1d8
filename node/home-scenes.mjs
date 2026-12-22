@@ -1,4 +1,5 @@
 import previewStore from './scene-preview-store.cjs';
+import sceneRetry from './home-scene-retry.cjs'; // 2026-12-21: a refused scene waits for Home AND the server, first one wins
 // 2026.12.08.13 (2026.11.27.14: d390afd09e1842a44a184d6445232fe520346071a25c7769148477e362a155b2; identical after renaming)
 export const SCENE_CALLBACK_HASH='e4564c8274e6e4382f256d5fbb261f5cb149797e58febfc33f9d4c155b7ef902';
 // Home gets the native analysis budget minus a reserve for the native fallback (server scenes
@@ -47,7 +48,9 @@ export function installHomeScenes(d){
   if(previous&&!d.originalRender)throw Error('Original scene renderer required for update');
   if(!Array.isArray(d.getState()?.waiters)||typeof d.getRender()!=='function')throw Error('Scene native dependencies');
   const stats=previous?.stats||{attempted:0,gpu:0,cpu:0,fallback:0,tagged:0,pendingTagged:0};
-  d.setRender(wrapHomeScenes(d.originalRender||d.getRender(),{...d,stats}));
+  const deps={...d,stats};
+  try{sceneRetry.wrapDeps(deps);}catch(e){console.warn('[home-scene-retry] not installed',e?.message||e);}
+  d.setRender(wrapHomeScenes(d.originalRender||d.getRender(),deps));
   if(!globalThis.__vfHomeQueue.sceneStatusAttached){
     const originalStats=globalThis.__vfHomeQueue.stats;
     globalThis.__vfHomeQueue.stats=function(){return {...originalStats.call(this),scenes:{...stats}}};

@@ -33,6 +33,9 @@ test('v25: a spent Munito day sleeps until 00:01 UTC, Beatapi waits its minute, 
   assert.equal(M.quotaSkipMs(e(429, '{"error":{"code":"free_limit_reached","message":"free allowance of about 750,000 tokens this hour"}}'), now), 31 * 60000);
   assert.equal(M.quotaSkipMs(e(429, '{"error":{"message":"org_token_rate_limit_day: Free core models share 1,000,000 input + output tokens per UTC day on the Free plan ... It resets at 00:00 UTC on Dec 14."}}'), now), midnight, 'Experiential');
   assert.equal(M.quotaSkipMs(e(429, '{"error":{"code":429,"message":"provider capacity is exhausted","metadata":{"error_type":"provider_overloaded"}}}'), now), 0, 'Numes: retries instead of a pause');
+  assert.equal(M.quotaSkipMs(e(403, '{"error":{"message":"Insufficient balance.","code":"insufficient_user_quota"}}'), now), 600000, 'TokenRouter: free allowance empty');
+  assert.equal(M.quotaSkipMs(e(503, '{"error":{"message":"This model is undergoing maintenance.","code":"model_maintenance"}}'), now), 300000);
+  assert.equal(M.quotaSkipMs(e(403, '{"error":{"message":"forbidden"}}'), now), 0, 'another 403 is no quota');
   assert.equal(M.quotaSkipMs(e(402, '{"error":{"type":"billing_error"}}'), now), 3600000);
   assert.equal(M.quotaSkipMs(e(502, '{"error":{"code":"upstream_error"}}'), now), 0, 'one server error does not pause the leg');
   assert.equal(M.quotaSkipMs(e(502, '{"error":{"message":"Generation failed before the first token. Retry the request."}}'), now), 120000);
@@ -121,7 +124,7 @@ test('v25j: TokenRouter 1214-free right behind Sandbase, text only, only the -fr
   assert.equal(tr.payload.model, 'deepseek/deepseek-v4.1-flash-1214-free', 'only the free id');
   const trm = M.toEndpoint({ apiKey: 'inf_x', url: 'https://api.surplusintelligence.ai/', payload: { model: 'gpt-6-luna', reasoning_effort: 'medium', messages: [] } }, M.TOKENROUTER, 'own-key');
   assert.ok(['none', 'low', 'high', 'max'].includes(trm.payload.reasoning_effort), 'TokenRouter efforts: none/low/high/max, got ' + trm.payload.reasoning_effort);
-  assert.equal(M.VERSION, 'surplus-model-keys-v25l');
+  assert.equal(M.VERSION, 'surplus-model-keys-v25m');
 });
 
 test('v25l: Luna effort knob raises every Surplus Luna leg, leaves others', () => {

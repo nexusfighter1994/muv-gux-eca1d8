@@ -470,6 +470,11 @@ reference analysis LLM failed, the reference video was gone or one variant timed
   thumbnailValidator, thumbnailSfwRewriter.
 - OpenAI direct may make pipeline thumbnails: `/data/runtime/vf-thumbnail-fallback-fix.json` `"openaiImages": true`.
 
+**TokenRouter pause** (`surplus-model-keys` v25m, 22.12.): 403 `insufficient_user_quota` (free allowance empty) pauses the leg 10 min, 503
+`model_maintenance` 5 min; before, every call asked again (621 + 90 sure misses in an hour). Until the next API start the running v25l gets
+the same effect from `server-ops/tokenrouter-pause-hot.mjs apply|status|undo` (Runtime domain only; raises the leg's in-flight counter while
+paused). Backup `backups/before-tokenrouter-pause-20261222`.
+
 **Free legs at the highest effort** (`surplus-model-keys` v25k): `MAX_EFFORT` (every level -> "max") on the legs whose
 endpoint took `max` in `server-ops/effort-probe-20261220.cjs` (Tenstorrent, TokenRouter, Numes Flash, Apinex). Probe the
 others after their daily quota resets before adding them (Numes rejects xhigh; TokenRouter only none/low/high/max).
@@ -669,3 +674,206 @@ list and private folder path to your setup before the first use.
 - [ ] ClipVault downloads blocked by YouTube (RATE_LIMITED / ANTI_BOT in bulk)? Follow section 6d step by
       step: measure first, ask before the ClipVault restart.
 - [ ] A finished video without 3 thumbnails? Check the THUMBNAILS line of `vf-round.py` and section 6h (top-up, cron).
+
+## 6i. Leaderboard statistics off the API thread (2026-12-20)
+
+**Why:** once a day the stock leaderboard statistics (`tsi`, called by the daily-cached `VBe`) ran nine synchronous
+better-sqlite3 queries over `usage_records` / `analytics_jobs` on the API main thread: 161.8 s standstill on
+20.12. 19:50:16-19:52:58Z (`leaderboard_state` membership = start, progress_sent = end), 170-191 s on 16./17.12.
+- `node/leaderboard-offload.cjs` + `node/leaderboard-offload-child.cjs` (tests `tests/leaderboard-offload.test.cjs` 13,
+  boot block `tests/leaderboard-offload-boot.test.py`): ~40 min before the next daily run (last run + 24 h floor of
+  `__vfLeaderboardDaily`) the same SQL runs in a child process (read-only connection, nice 15; measured 466 s under
+  full load). The DB handle's `prepare()` serves exactly those statements from the child's rows when they are <= 90 min
+  old and the parameter is the same; everything else goes to the stock prepare. The stock code still turns the rows
+  into values, unlocks and progress. Left on the API thread: ~3 s of the stock JS over 289k rows.
+- Check 20.12. 20:2xZ: served rows through the stock `tsi` (strict mode) vs the stock cache of 19:52:58Z: 29 values
+  equal, images/thumbnails +3 (new since), goals_contributed differs only because the check passed no competition.
+- Installer `leaderboard-offload-install.py` (tail hook `leaderboard-offload-v1`, names by fingerprint), apply.py both
+  chains, gate `node.leaderboardOffload`. Boot waits 15 min (the stock run right after a start sets the schedule).
+- Hot without restart: `server-ops/leaderboard-offload-hot.mjs <port> probe|install [lastRunIso]|runnow|validate|stats`
+  (Runtime domain only: [[Scopes]] of `__vfSchedulerLane` -> module scope `L`, `tsi`, `esi`, `aOc`, `mD`, `yvt`).
+- Off: `globalThis.__vfLeaderboardOffload.enabled = false` (stock path at once); at start
+  `/data/runtime/vf-leaderboard-offload.json {"enabled": false}`. State `__vfLeaderboardOffload` (served, passed,
+  stale, missing, mismatchParam, lastRun, nextDueAt), boot status `__vfLeaderboardOffloadBoot`.
+
+## 6j. API main thread relief: search status polls, heartbeats, guard knob (2026-12-20)
+
+Owner: "Ja dann schau mit suche das problem und fixe es!" (API loop 95-98 % busy from ~20:10Z, 60-70 % before).
+CPU profile (`server-ops/rp/cpuprof3.mjs`, inclusive/self per file and function): ~12 % in the bundled undici HTTP parser
+under `fetchStatus` = image search status polls, 1 per second per task (`Rhs=1e3`); with 422 waiting + 30 working tasks
+~450 requests/s through seven fetch wrappers. Plus ~6 % heartbeat writes, ~1 % knob readFileSync per provider call.
+- `node/search-status-throttle.cjs` (tests 7): wraps the search client's own `request()` (bundle `Oh`, name "search");
+  a non-final status answer is reused per task for 2 s (processing) / 5 s (queued); final answers/errors never.
+  Installer `search-status-throttle-install.py` (tail hook, gate `node.searchStatusThrottle`), knob
+  `/data/runtime/vf-search-status-throttle.json {enabled, processingMs, waitingMs}` (read every 10 s), state
+  `__vfSearchStatusThrottle`. Hot 21:25:36Z via `server-ops/scope-call.mjs 9229 Oh <install.js>`. First minute: 75 % of
+  status calls served locally; the search app then delivered 356-370 tasks with images per 10 min instead of 61-113.
+- `node/vf-sqlite-turbo.cjs`: heartbeat throttle 10 s -> 30 s default, `api.setHeartbeatThrottleMs(ms)` live (tests 5).
+  The app's chunkRender stall check (`cjo`) waits minutes, so 30 s is safe. Hot-swapped 21:27:45Z (uninstall, fresh
+  require, install): 46 -> ~15 heartbeat writes/s.
+- `node/openai-images-only.cjs`: the knob file is read only for api.openai.com / chatgpt.com (same result); active
+  from the next API start (the guard sits inside the fetch chain, no hot swap).
+
+## 6k. Home pickup: limit above 50 fell to 1, fixed pool size (2026-12-21)
+
+- **Bug (`fflow/pc_home_queue.py` home_worker_capacity):** the server publishes the Home limit in
+  `pc-home-admission.json` (`extra`). Above 50 (48 slots + running recoveries, e.g. 53; or a dispatch limit of 72) the
+  value was "invalid" and became **1**: one Home job ran, 28 waited, 28 consumers idle (18:50Z, 40 s at a time).
+  Now 0-120 is used (`home-limit-over50-v1`, tests `tests/test_home_worker_capacity.py`).
+- **Pool (`fflow/pc_home_pool.py`, `pool-warm-knob-v2`, tests `tests/test_home_pool_warm.py`):** kept 2 consumers in
+  reserve and shrank after 30 s, new python processes need 15-75 s on a full server. Live knob
+  `/data/runtime/pc-home-pool-warm.json` `{"warm": 4, "min": 28, "shrinkAfter": 300}` (missing = old 2 / 0 / 30).
+- Pickup wait of Home jobs before: avg 9.9 s, p90 41 s, p97 73 s. After: no waiting job seen in a 60-s watch.
+- `server-ops/home-pool-restart.sh`: restarts manager + consumers without a gap (nobody else restarts the manager).
+  Tools: `trim-phases.py` (pickup wait), `cpu-by-step.py` (server CPU per step), `home-dispatch-try.py <slots>`.
+
+## 6l. Segments-per-minute display in the UI (2026-12-21)
+
+Owner: "ui overlay ... mit den segmenten pro minute", "Ja bau ein". Small box bottom left (above the mobile nav), click
+folds it to a dot, hidden on the login page. Green from 12, yellow from 8, red below; grey when older than 5 min.
+- Cron `server-ops/cron.d/vf-segment-rate` (every minute, 0.1 s) -> `server-ops/vf-segment-rate.py` -> runtime/vf-segments.json.
+- `/app/server/public/vf-segments.json` is a symlink to it; `ui/vf-segment-rate.js` reads it every 30 s. No API work.
+- Installer `segment-rate-install.py` (apply.py ui(), gate `ui.segmentRate`); tests `tests/segment-rate-ui.test.mjs`,
+  `tests/test_segment_rate.py`. Change the script -> raise `?v=srN` in the installer.
+- Off: remove the script tag from index.html (backup `index.html.before-segment-rate-20261221`) and /etc/cron.d/vf-segment-rate.
+
+## 6m. Speed round 21.12.2026 evening: 6 -> 13.6 segments per minute (30-min average)
+
+Owner: "Wieso grad der einbruch?", "Hol alles raus", "können wir ffmpeg verschnellern". Order of effect:
+- **Scene detections clogged the server (`node/home-scene-retry.cjs`, `home-scene-retry-v1`).** Home refuses a scene while its 12
+  CPU slots are full (375 refusals 19:10-19:30Z). Each refused one queued for the 6 server recovery permits (25-90 s each) and
+  took one dispatch slot away (48 -> 33); Home ran 0-2 jobs while 700 trims waited. Now a refused scene waits for its server
+  permit AND for a free Home slot, whichever comes first (scope.sceneWait; `home-dispatch-limit.cjs` no longer counts it as a
+  brake). Knob `/data/runtime/vf-home-scene-retry.json` {"enabled","maxParallel":6,"reserve":0,"tickMs":1500}; stats
+  `globalThis.__vfHomeSceneRetry`. Hot tool `server-ops/home-scene-retry-hot.mjs 9229 install|uninstall|stats`. Tests
+  `tests/home-scene-retry.test.cjs`.
+- **Every Home graphics job hashed 7,655 files / 1 GB first** (5 cpu-s, 4.5-6 s of a CPU slot). `graphics-release-pins.py short`
+  keeps 93 pins (0.08 s) in motion-offload/runtime.json + map-offload/runtime.json; release.json keeps the full list and
+  start.ps1 checks it once per worker start (`runtime/graphics-verify.json`). Way back: `graphics-release-pins.py full`.
+- **Transparent animations: prores_ks with -qscale:v 4** instead of a search per slice: 30 -> 5 cpu-s for 3 s of film, alpha
+  identical, SSIM as seen 0.99998, file -17 %. Server `bin/hf-ffmpeg-vps.sh` (live copy /data/runtime/bin; off:
+  `/data/runtime/vf-prores-q4.off`; test `tests/hf-ffmpeg-vps.test.sh`), Home `graphics-prores-q4.py on|off` (changes the
+  release's hyperframes cli.js and its pin).
+- **Finished Home clips were decoded twice on the server** (23 s wall per camera clip). `verify-once.mjs`: Home already decoded
+  and counted the clip and hook.mjs compares the SHA-256, so the server reads the header and fully decodes only every 20th
+  clip. Knob `/data/runtime/vf-home-clip-verify.json` {"fullEvery": 1} = always. afterMs p50 14 -> 4.6 s.
+- **vf-api-priority.py:** checks of `*.motion-*.part` -> -5, home-camera-cli.mjs and the leaderboard child -> -10. The child had
+  starved at nice 5 (35-min timeout on 21.12.); the run at 20:32Z was served from its result (served 9, no API stall).
+- Limit test 55 slots (owner): stopped itself in the jam above (14-17 jobs/min), so it says nothing about 55. Stay at 48.
+- ClipVault hq_cut: x264 veryfast crf 15 instead of medium crf 16 (owner "Ja veryfast", 20:43Z, no restart;
+  `clipvault/downloader-hq-cut-preset-patch.py`): 5.8 -> 2.7 cpu-s per film second. Back: `medium 16` in /app/data/cv-hq-cut-preset.
+
+## 6n. Black-frame check was the narrowest point for b-roll video segments (2026-12-21 ~22:10Z)
+
+Owner: "Dann suche weiter nach optimierungen!". 40 min of `provider_call_timings`: `black-lead-check` ran 7.2 s but waited 895 s
+(median), 446 checks = 11 per minute = exactly the finished b-roll video segments (448). While trims are queued only 2 checks
+could run (`fill(2)` before the normal drain, `fill(5)` after it never found a free slot).
+- `node/home-black-lead.cjs` (`black-cap-v1`): 6 first, 8 in total, knob `/data/runtime/vf-black-lead.json`
+  {"first": 6, "max": 8} ({"first":2,"max":5} = as before). A short 'busy' pause no longer makes the check a server-only job.
+- `fflow/pc_black_cli.py`: waits 20 s (was 9) for a Home CPU slot; limit comes from Home's health (`blackLeadMax`).
+- Home `pc_black_lead.py`: 8 at once (was 5), knob `runtime/black-lead.json` {"max": 1-12}; needs `pc_ffmpeg_worker.py` of today.
+- Hot: `server-ops/black-cap-hot.mjs 9229 install|uninstall|stats` (adds a second attach() on top; the build has it inside).
+- Tests `tests/black-cap.test.cjs` (4), `tests/black.test.cjs` (19), Home `test_pc_ffmpeg` (29).
+
+## 6o. Night of 21./22.12.2026: less work per segment, same picture
+
+Owner: "schau ob du noch 10 verbesserungen ohne qualitaetsverlust einbauen kannst ... maximale segmente pro minute". Method: find the
+step with the most CPU or slot time, prove the result is the same, switch it on, compare with `server-ops/speed-snap.py <min> [<min back>]`
+(server) and `server-ops/home-cpu-prog.py` (Home PC, threads per kind of work).
+1. `fx-seek-decode-install.py` (fflow.fxSeek): effect windows are read by seeking, not by decoding the whole chunk. Real chapters:
+   frames byte-identical, CPU -50 to -75 %, 20-40 s -> 7-13 s. Off: `/data/runtime/vf-fx-seek.off`. Tests `tests/test_fx_seek_decode.py`.
+2. `bin/ffmpeg-shim.sh` rule `still-seek` (flag file in /data/runtime/vf-ffmpeg-shim.d): one still no longer writes every frame before
+   it as JPEG. Same picture (md5). Tests `tests/ffmpeg-shim-still.test.sh`.
+3. Home `short-slots-v1` (pc_ffmpeg_worker.py cpu_room, gpu-turbo.json "shortSlots" 0-6, default 4): places for ~1-s jobs while
+   animations/scenes hold all 12 CPU slots. Home jobs 29 -> 77-82 per minute, slot wait 8.8 -> 1.6 s, scenes 31 -> 129-194 per 10 min.
+4. Home `camera-fast-v1` (native-camera/camera_fast.py, `camera-fast-install.py on|off`, stop file native-camera/camera-fast.off): "tall"
+   and "card" stills mix only the strips outside the picture. 250 -> 94 ms per frame (tall), 1.5x (card); difference at most 1 of
+   255 levels (rounding), single border pixels up to 7. Check: `native-camera/compare_camera_fast.py`.
+5. Lossless fast PNG for transparent animation frames: Home `graphics-fast-png.py`, server `hyperframes-fast-png-install.py`
+   (render.fastPng). 0 of 2 million half-transparent pixels differ; per frame Home 146 -> 83 / 460 -> 203 ms, server 2647 -> 671 / 3187 -> 523 ms.
+   Run `tests/hyperframes-fast-png.mjs` again after every Chrome or hyperframes change.
+6. `vf-api-priority.py` R9/R10: FFlow's redis (:6379) and API (:8091) nice -15, FFlow worker python -6 (children back to 0). redis worked
+   10 % and waited 137 % of the time; after: 20 % / 47 %.
+7. Sound effects phase: `vf-api-priority.py` treats "vf-sfx-" as final assembly (nice -15), shim rule `sfx-threads` decodes with 4 threads.
+   "Concatenated" -> "Sound effects mixed": median ~400 s -> ~175 s (8 videos each).
+8. `hyperframes-small-window-install.py` (render.smallWindow; Home `graphics-small-window.py on|off|status`): the unseen browser window is
+   200x200, the page keeps its size. Same pixels in 10 of 11 projects, the 11th differs like two runs of the old version. CPU of the
+   browser's drawing process -30 to -50 %. 1x1 hangs. Test `tests/hyperframes-small-window.mjs`.
+9. `vf-api-priority.py` R11: Remotion renders (knob `claude-watch/vf-remotion-nice`, missing = 0, was 5) and map renders (-5). They run in
+   their own session below the spawn helper, so the older rules never saw them. Median wait for a Remotion place 1600-2800 s -> 0.
+10. `remotion-encoder-preset-install.py` (render.remotionPreset): Remotion packs its frames with x264 superfast instead of medium: CPU -58 to
+   -60 %, SSIM to the frames mean and worst frame both slightly better (0.9982-0.9985 / 0.9980-0.9981), files 2.6-3.2x bigger. Knob
+   `/data/runtime/vf-remotion-preset` ("off" = Remotion's default), read at every render. Test `tests/remotion-encoder-preset.test.mjs`.
+11. Home SigLIP `siglip-image-cache-v1` (home-boost/siglip/service.py): 40,000 picture vectors by content hash; ~50 % of the pictures are
+   repeats. Same ranking, scores differ by at most 1e-06 (`test_image_cache.py <old service.py> <folder>`). Batch size and attention
+   kernels compared on live work: 4 with the default kernel stays best (38-40 ms per picture; 8 = 48, math = 48; flash does not run).
+12. Home text recognition `ocr-gpu-recovery-v1` (home-ocr-worker/warm_pool.py): after a graphics driver reset (Windows event 4101) all
+   children had stayed on the CPU (7.8 instead of ~2 threads). They and the detection host are now replaced by themselves.
+   Health: `gpuRecoveries`. Test `home-ocr-worker/test_gpu_recovery.py`.
+13. `server-ops/vf-segment-guard.py` (cron, 5 min): the subject cut-out (SAM, POST /segment) in the server's SigLIP engine hung from 23:24Z to
+   00:15Z; 37 effects were skipped after 180 s each. The guard probes it and restarts only that engine (non-critical child).
+14. `remotion-shm-install.py` (render.remotionShm) + host cron `/etc/cron.d/vf-shm-size` (`server-ops/vf-shm-size.sh`, /dev/shm 3 GB): Remotion's
+   browser kept every frame buffer in a file under /data/tmp. With item 9 about 14 of them ran at once and filled the disk (it stood at exactly
+   40.0 MB/s, 100-160 ms per write, fsync 1.2-1.7 s); synchronous file and database calls then stopped the API for 4-12 s (00:00-00:41Z).
+   Now the buffers are in RAM (0.7-0.9 GB in total): 41 GB -> 0.8 GB written per clip, fsync p50 1200 -> 3 ms, no more constant stalls (single ones: item 16).
+   Off: `/data/runtime/vf-remotion-shm.off`. Test `tests/remotion-shm.test.py`. Find such cases with `io-now.py 20` and `cpustall.mjs 85 1500`.
+15. `hyperframes-validate-exit-install.py` (render.validateExit; Home `graphics-validate-exit.py on|off|status`): `hyperframes validate` never
+   ended when the page did not load within 10 s, because its browser stayed open; the app waited 20 minutes with a render place taken.
+   Renders over 1100 s took 23-32 % of the whole animation lane time in the 12 h before (2-8 % in the 12 h before that). Now the browser is
+   always closed and the page gets 60 s. Test `tests/hyperframes-validate-exit.test.py [cli.js]`.
+16. `bin/ffmpeg-shim.sh` rule `sync-final` (flag file `/data/runtime/vf-ffmpeg-shim.d/sync-final`): the steps that replace the
+   finished video (music, sound effects, room tone) write a new 0.2-2 GB file, then the app renames it over the old one on its
+   main thread. ext4 pushes the whole file out inside such a rename: 9.7-9.9 s for 700 MB, the API stood still that long. The
+   file is now written out before ffmpeg returns (rename 0.03-0.1 s). Test `tests/ffmpeg-shim-sync-final.test.sh <shim> <dir>`.
+17. Slow free text legs keep their hands off steps everything waits for (knob `skipKinds`, read live; tool
+   `server-ops/leg-skip-kinds.py <leg> kind,kind` and `--undo <leg>`): Numes ran into its 605 s limit on 12 of 12 segment plans
+   (others: 30 s) and needed 130-350 s for motion plans, TokenRouter 339-376 s. 9 % of all segment plans took over 250 s and hit
+   23 of 35 videos. Numes skips segmentPlanner, segmentPlannerCombined, pacingPlanner, visualPlannerDocs, visualPlannerTop10,
+   titleMatcher, musicPlanner, chunkSummarizer, overlayPlanner; TokenRouter the planners and titleMatcher. Their places go to
+   short steps. Find such pairs again: `server-ops/slow-answers.py [minutes]`.
+18. `hyperframes-shm-install.py` (render.hyperframesShm): item 14 for Hyperframes. The browser of one 4 s overlay wrote 1011 MB of frame
+   buffers to the disk (0.65 MB result); with 12-17 at once the disk stood at 40 MB/s again (fsync p50 781 ms, API stalls up to 13.7 s).
+   Now 2 MB, all 96 frames identical. Off: `/data/runtime/vf-hyperframes-shm.off`. Test `tests/hyperframes-shm.test.py [cli.js]`.
+   Tools: `server-ops/chrome-shm-files.py` (buffers per program), `big-writers.py 30 20`, `stall-recorder.sh 15` (/var/log/vf-stalls.log).
+   **`stall-recorder.sh` itself stops the API for 2-3 s every ~90 s: only for a few minutes.** Passive instead: `syscall-watch.py [minutes]`
+   (reads /proc only, /var/log/vf-syscall-stalls.log: which system call the main thread hangs in). `stall-why.py [minutes]` (also /proc only,
+   /var/log/vf-stall-why.log: for each blocked loop how much was computing, kernel, waiting for a processor). `home-jobs.py [minutes]`: all Home
+   ffmpeg jobs by result, size and phase.
+   The browser of `hyperframes validate` (77-105 MB per check) got the same.
+19. `segment-abandon-install.py` (siglip.segmentAbandon; test `tests/segment-abandon.test.py <engines/siglip> <work dir>`): the app gives up on a
+   subject cut-out (`POST /segment`, SAM) after 180 s, but the engine still computed every abandoned one, and in the worker threads it shares
+   with picture ratings and OCR. 9 dead requests stood ahead of each live one: 34 effects skipped in 40 min, not one cut-out finished in the last 20.
+   Cut-outs now queue outside those threads and one whose caller is gone is dropped (log line "cut-out dropped"). Off: `--undo`, or
+   `VF_SEGMENT_ABANDON=0` for the engine. Read at engine start; ending the process on port 8094 is enough, its manager starts it again (~25 s).
+20. `server-ops/vf-api-priority.py` v25g: that engine runs at nice -15 like redis and the FFlow API. SAM has one thread; at nice 0 it got 0.3 of a
+   core, at -10 the same, at -15 0.55; the rating queue (139) was empty 3 min later. Check: `vf-segment-guard.py --probe` (20-30 s).
+21. `server-ops/vf-api-priority.py` v25h: the shim rule `sync-final` (item 18) keeps its shell and starts the real ffmpeg below it. The daemon
+   raised only the shell; the mix ran at nice 5 with 0.13-0.16 of a core and the music step took 3-19 min per video (1-2 min before
+   sync-final). Now children of such a shell are classified too: 0.64-0.73 of a core. Backup `vf-api-priority.py.before-shimchild-20261222`.
+   Rule: whoever wraps ffmpeg in a shell must check the nice value of the real process, not of the shell.
+22. `hyperframes-encoder-preset-install.py` + `home-ffmpeg-worker/live-20261221/graphics-encoder-preset.py on|off|status` (Home only; runs from
+   `vf-speed-20261002/ffmpeg`): opaque animations are encoded with x264 veryfast CRF 17, 2 threads instead of medium CRF 18. 547 original
+   frames of 3 real animations: CPU 112.5 -> 37.6 s, SSIM 0.98010 -> 0.98066, worst frame 0.82846 -> 0.82888, file +10 %. veryfast CRF 18 was
+   slightly worse (0.97897), superfast doubled the file. Read at every render, no restart; backups `*.before-encoder-preset-20261222`.
+23. `home-ocr-worker/service.py` `ocr-slot-wait-v1` (Home text recognition; tests `test_slot_wait.py` + the old ones): a request above the 6 places was
+   refused before its body was read, so the sender saw EPIPE instead of 429, did not retry, and the pictures were judged without their text (37
+   in 40 min, `SigLIP OCR request failed; continuing without it`). Now the body is read first and the request waits up to 20 s for a place;
+   `/health` counts `waited` and `refused`. Live 22.12. ~03:54Z (front process on port 18196 ended, back after 15 s, pool after 50 s).
+   Backup `backups/before-ocr-slot-wait-20261222`; back = that file + end the owner of port 18196 while `active` is 0.
+24. `queue-full-stop-v1` (API main thread; tests `test_queue_full_stop.py`): when a video finished, the dispatcher went through ALL waiting videos
+   (145) and prepared each one twice, although our active-video limit refused every start after the first: 290 preparations, main thread
+   blocked 2-4 s per finished video (measured live 04:48Z: 2.93 s; `stall-why.py` + the "SERPHouse: this video sent" line showed the moment).
+   Now a refused start ends the walk when the limit is reached. Videos that start take the same steps as before. Built in by
+   `queue-full-stop-install.py` (apply.py `node.queueFullStop`, disk bundle patched too); the running API has it from
+   `server-ops/queue-full-stop-hot.mjs measure|on|status|undo`. Backup `backups/before-queue-full-stop-20261222`.
+Tools: `cpu-all.py <s> <lines>` (server CPU per program incl. short ones), `active-videos.py` (what each running video waits for),
+`lane-history.py`, `ab-knob.py` (alternates a knob file and compares), `home-cpu-prog.py --anim`.
+Compared without a clear winner: nice -4 for the per-segment steps (`claude-watch/vf-segment-nice`): steps 47 -> 26 s, segments 14.1 -> 15.0 per
+minute over 5 pairs of blocks = within the noise; file left away.
+**Never kill the Home SigLIP service while it computes:** on 22.12. that reset the graphics driver, put text recognition on the CPU and sent
+~70 rankings to the server's single recovery place (Home text recognition stood still for ~6 min). Drain Home scoring first.
+Home 1/90000 low-resolution trims on the card instead of the processor (6 blocks, 01:19-01:51 local): processor 74 / 92 / 99, card 53 / 72 / 119
+jobs per minute = no winner; `utility-any-clock.off` stays (processor).
+Beatapi is off since 21.12. (the provider removed the free model).
+Looked at and left alone: idle FFlow workers (0.7 % each), start of the small python helpers (~0.3 cpu-s, 0.2 cores in total).
+Needs an API restart (owner): the main thread spends ~14 % in async_hooks (AsyncLocalStorage); Node's AsyncContextFrame would avoid it.

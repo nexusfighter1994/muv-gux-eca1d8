@@ -19,7 +19,7 @@ class ContractTests(unittest.TestCase):
             call=next(n for n in calls if n.func.id==name)
             self.assertEqual(ast.literal_eval(next(k.value for k in call.keywords if k.arg==keyword)),2)
         gates=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='BoundedSemaphore']
-        self.assertEqual([ast.unparse(n.args[0]) for n in gates],['OCR_SLOTS'])
+        self.assertEqual([ast.unparse(n.args[0]) for n in gates],['OCR_SLOTS','OCR_SLOTS + OCR_WAITERS'])
         slots=next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and any(getattr(t,'id',None)=='OCR_SLOTS' for t in n.targets))
         self.assertTrue(1<=slots<=8 and slots==6)
 

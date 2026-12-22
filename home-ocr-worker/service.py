@@ -23,6 +23,11 @@ MODELS = {
 }
 WARM_IMAGE_WORKERS = 4
 OCR_SLOTS = 6  # parallel OCR requests; 6 since 2026-12-14 (detection on the GPU, ~2 CPU threads for all; 250 waiting, pod gone); vf-custom 2026-11-15, owner: "Mehr ocr am pc? Mach" (was 2: ~440/h got 429 busy)
+# vf-custom:ocr-slot-wait-v1 (2026-12-22): a request above the slot count was refused before its body was read. With 5-7 pictures in the
+# body the sender then saw a broken pipe instead of "429 busy", did not retry, and the pictures were judged without their text (37 in 40 min).
+# Now the body is read first and the request waits for a slot; at most OCR_WAITERS bodies at once. Back: OCR_SLOT_WAIT_S = 0.
+OCR_SLOT_WAIT_S = 20
+OCR_WAITERS = 10
 # vf-custom:ocr-rec-batch-v1 (2026-11-29, owner: "Bei ocr gibts kein improvment? Lass dir was einfallen").
 # RapidOCR stacks up to 6 text lines per recognition call. On this CPU a stack of 3-6 lines runs 5-7x slower per line
 # than single lines (5 lines at width ~620: ~2.3 s stacked, ~65 ms each alone; measured with the same ONNX session).
@@ -372,7 +377,9 @@ class State:
         self.models = verify_models()
         self.lock = threading.Lock()
         self.slots = threading.BoundedSemaphore(OCR_SLOTS)
+        self.bodies = threading.BoundedSemaphore(OCR_SLOTS + OCR_WAITERS)
         self.active = self.completed = self.failed = self.images = self.timed_out = 0
+        self.waited = self.refused = 0
         self.started = time.time()
 
     def snapshot(self):
@@ -380,7 +387,7 @@ class State:
         with self.lock:
             return dict(ready=True, contract=CONTRACT, backend='native-rapidocr-cpu', capacity=OCR_SLOTS,
                         active=self.active, completed=self.completed, failed=self.failed, images=self.images,
-                        timedOut=self.timed_out, models=self.models, uptimeSeconds=int(time.time()-self.started), gpu=gpu)
+                        timedOut=self.timed_out, waited=self.waited, refused=self.refused, models=self.models, uptimeSeconds=int(time.time()-self.started), gpu=gpu)
 
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
@@ -413,19 +420,45 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != '/health': self.reply(404, {'error':'Not found'});return
         self.reply(200, self.server.state.snapshot())
 
+    def discard(self, length):
+        while length>0:
+            part=self.rfile.read(min(length,1024*1024))
+            if not part: return
+            length-=len(part)
+
+    def refuse(self):
+        with self.server.state.lock:self.server.state.refused+=1
+        self.reply(429, {'error':'OCR busy'})
+
+    def wait_for_slot(self, seconds):
+        """True: slot taken; False: none came free in time; None: the caller has gone."""
+        state=self.server.state
+        if state.slots.acquire(blocking=False): return True
+        with state.lock:state.waited+=1
+        until=time.monotonic()+seconds
+        while time.monotonic()<until:
+            if state.slots.acquire(timeout=.25): return True
+            if self.disconnected(): return None
+        return False
+
     def do_POST(self):
         if not self.auth(): return
         if self.path != '/ocr': self.reply(404, {'error':'Not found'});return
         state=self.server.state
-        if not state.slots.acquire(blocking=False): self.reply(429, {'error':'OCR busy'});return
-        with state.lock:state.active+=1
+        held=False;buffered=state.bodies.acquire(blocking=False)
         try:
             length=int(self.headers.get('Content-Length','0'))
             if not 0<length<=MAX_BODY: raise ValueError('Body limit')
             timeout=deadline_seconds(self.headers.get('X-VF-Deadline-Ms','180000'))
             started=time.monotonic()
+            if not buffered:
+                self.discard(length);self.refuse();return
             raw=self.rfile.read(length)
             if len(raw)!=length: raise ValueError('Incomplete body')
+            held=self.wait_for_slot(min(OCR_SLOT_WAIT_S,timeout-(time.monotonic()-started)-1))
+            if held is None: return
+            if not held: self.refuse();return
+            with state.lock:state.active+=1
             body=validate_body(json.loads(raw))
             payload_bytes=json.dumps(body,separators=(',',':')).encode() if (b'\n' in raw or b'\r' in raw) else raw
             remaining=max(.001,timeout-(time.monotonic()-started))
@@ -446,8 +479,10 @@ class Handler(BaseHTTPRequestHandler):
             with state.lock:state.failed+=1
             self.reply(503,{'error':'OCR unavailable; use native fallback'})
         finally:
-            with state.lock:state.active-=1
-            state.slots.release()
+            if held:
+                with state.lock:state.active-=1
+                state.slots.release()
+            if buffered: state.bodies.release()
 
 def main():
     parser=argparse.ArgumentParser()

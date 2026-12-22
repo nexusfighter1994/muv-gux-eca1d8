@@ -31,7 +31,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "v25f"
+VERSION = "v25h"
 
 
 def env_int(name, default):
@@ -50,6 +50,7 @@ AUDIO = env_int("VF_API_AUDIO_NICE", -5)
 FINAL = env_int("VF_API_FINAL_NICE", -15)
 ANIM = env_int("VF_API_ANIM_NICE", -5)
 CLI = env_int("VF_API_CLI_NICE", -10)
+WORKER = env_int("VF_WORKER_NICE", -6)  # not -5: that is ANIM/AUDIO, R10b must recognise what a child inherited
 SHUTTLE = env_int("VF_SHUTTLE_NICE", -15)  # v25d 2026-12-02 (owner: "Ja home pc soll wieder arbeit bekommen"): the Home pool
 # workers waited 73-89 % of their CPU demand at nice -10 (server CPU pressure 78 %), the Home PC sat at 3 % CPU with all slots "full".
 LOG = os.environ.get("VF_API_PRIORITY_LOG", "/var/log/vf-api-priority.log")
@@ -67,8 +68,15 @@ RX_HELPER = re.compile(r"spawn-helper\.cjs")
 RX_CLI = re.compile(r"pc_node_normalize_cli\.py|pc_node_media_cli\.py|pc_scene_graphics_cli\.py")
 RX_WORKER = re.compile(r"^python worker\.py")
 RX_POOL = re.compile(r"pc_home_pool\.py consume")
+# 2026-12-21: FFlow's queue and its API serve every cut and composition several times. At nice 0 redis worked 10 % and WAITED
+# 137 % of the time for a CPU, the API 6 % / 86 % (POST /v1/video/fx-transitions ran into its timeout). They need ~0.2 cores.
+RX_SERVICE = re.compile(r"redis-server 127\.0\.0\.1:6379|uvicorn src\.main:app .*--port 8091"
+                        r"|uvicorn app\.main:app .*--port 8094")  # v25g: subject cut-out (SAM, one thread): 0.3 core at nice 0 = 180 s limit
+RX_REMOTION = re.compile(r"/remotion-engine/remotion/render\.mjs")
+RX_GEOMAP = re.compile(r"node(\.real)? .*geomap-worker\.mjs")
 RX_HF = re.compile(r"hyperframes (render|validate)")  # v25b: the check before each render is on the same path
-CLI_NAMES = ("pc_node_normalize_cli.py", "pc_node_media_cli.py", "pc_scene_graphics_cli.py")
+# 2026-12-21: the daily leaderboard helper starved at nice 5 (1 % of a core, 35-min timeout); without its result the API stands still for 160 s.
+CLI_NAMES = ("pc_node_normalize_cli.py", "pc_node_media_cli.py", "pc_scene_graphics_cli.py", "leaderboard-offload-child.cjs", "home-camera-cli.mjs")
 
 
 def stamp():
@@ -96,7 +104,9 @@ def in_order(text, *parts):
 
 
 def is_final_mix(cmd):
-    if any(s in cmd for s in ("/data/music-library/", "/music/bed.", ".music-", "/sfx/", "vf-sfx-snap-", "ebur128", "concat-list.txt",
+    # 2026-12-21: "vf-sfx-" = every read of the finished video for the sound effects. vf-sfx-cuts decodes all of it; at CHILD it got
+    # 51 cpu-s in 595 s and ran into its 600 s limit (then the effects lose the cut clock) while the video kept its place.
+    if any(s in cmd for s in ("/data/music-library/", "/music/bed.", ".music-", "/sfx/", "vf-sfx-", "ebur128", "concat-list.txt",
                               ".safe-list.txt", "/audio/voice.m4a")):
         return True
     if any(s in cmd for s in ("/chunk-fx-", "/chunk-layers-", "/remotion-engine/", "libx264", "h264_nvenc")) or in_order(cmd, "segment_", ".part.mp4"):
@@ -104,14 +114,51 @@ def is_final_mix(cmd):
     return cmd.count(" -i ") >= 10
 
 
+SEG_FILE = "/opt/aufsetzen/claude-watch/vf-segment-nice"
+REMOTION_FILE = "/opt/aufsetzen/claude-watch/vf-remotion-nice"
+REMOTION = env_int("VF_REMOTION_NICE", 0)
+_live = {}
+
+
+def live_nice(path, default):
+    """Live knob: one number (-10..10) in the file, read again every 5 s; missing or broken = default."""
+    now = time.time()
+    at, value = _live.get(path, (0.0, default))
+    if now - at >= 5:
+        try:
+            with open(path) as fh:
+                value = int(fh.read().strip())
+            value = value if -10 <= value <= 10 else default
+        except (OSError, ValueError):
+            value = default
+        _live[path] = (now, value)
+    return value
+
+
+def seg_nice():
+    """Nice of the short per-segment ffmpeg steps (contact sheets, crop/fit, checks). 2026-12-21: at 5 they needed 28-60 s for a few
+    cpu-s and held 14.7 of the 18 server ffmpeg slots all the time."""
+    return live_nice(SEG_FILE, CHILD)
+
+
+def remotion_nice():
+    """Nice of the Remotion renders (infographics, text overlays, composites). 2026-12-22: at CHILD a render of ~55 cpu-s ran 231 s and
+    the next ones waited 30-50 min; those are the last segments of a video, which keeps its place meanwhile."""
+    return live_nice(REMOTION_FILE, REMOTION)
+
+
 def classify_ff(comm, cmd):
     """Target nice of an ffmpeg/ffprobe process."""
+    # 2026-12-21: check of a clip the Home PC just finished (<target>.motion-<id>.part). At CHILD each check took 10-13 s for 2 s
+    # of CPU and the clip kept its Home slot meanwhile.
+    if ".motion-" in cmd and ".part" in cmd:
+        return ANIM
     if comm == "ffprobe":
         if any(s in cmd for s in ("/segments/", "/chunk-fx-", "/chunk-layers-", "/broll/", "/media/", "/sources/")) or in_order(cmd, "segment_", ".part"):
-            return CHILD
+            return seg_nice()
         if "/chunks/chunk_" in cmd or in_order(cmd, "/transition-work/", "chunk-") or in_order(cmd, "/data/projects/", ".mp4"):
             return FINAL
-        return CHILD
+        return seg_nice()
     if is_final_mix(cmd):
         return FINAL
     # v25c (2026-12-01): the safe join of the final assembly re-encodes chunk after chunk with one thread
@@ -119,17 +166,19 @@ def classify_ff(comm, cmd):
     # chunk for 217 chunks. It is the last step of a video, so it gets FINAL like the final mix.
     if "/bin/final/.vf-safe-join-" in cmd:
         return FINAL
-    if any(s in cmd for s in ("/chunk-fx-", "/chunk-layers-", "/remotion-engine/")) or in_order(cmd, "segment_", ".part.mp4"):
-        return CHILD
+    if "/remotion-engine/" in cmd:
+        return remotion_nice()
+    if any(s in cmd for s in ("/chunk-fx-", "/chunk-layers-")) or in_order(cmd, "segment_", ".part.mp4"):
+        return seg_nice()
     if in_order(cmd, "/transition-work/", "chunk-", ".mp4"):
         return AUDIO
     if in_order(cmd, "ffmpeg", " -c:v copy ") or in_order(cmd, "ffmpeg", " -c copy "):
         return AUDIO
     if in_order(cmd, "ffmpeg", ".mp4"):
-        return CHILD
+        return seg_nice()
     if in_order(cmd, "ffmpeg", ".mp3") or in_order(cmd, "ffmpeg", ".wav") or in_order(cmd, "ffmpeg", ".m4a") or in_order(cmd, "ffmpeg", " -vn"):
         return AUDIO
-    return CHILD
+    return seg_nice()
 
 
 def fflow_audio(cmd):
@@ -391,7 +440,7 @@ class Watcher:
             sid = api.sid
             # R2
             for p in list(procs.values()):
-                if p.sid != sid or p.pid == api.pid or p.nice == CHILD:
+                if p.sid != sid or p.pid == api.pid or (p.nice == CHILD and "leaderboard-offload-child" not in cmds.get(p.pid, "")):
                     continue
                 cmd = cmds.get(p.pid, "")
                 target = CHILD
@@ -401,9 +450,12 @@ class Watcher:
                     target = classify_ff(p.comm, cmd)
                 self.set_nice("R2", p, target)
             # R3
+            # v25h (2026-12-22): bin/ffmpeg-shim.sh rule sync-final keeps its shell (comm "ffmpeg") and starts the real ffmpeg below it. Only
+            # the shell was raised, the mix itself stayed at CHILD with 0.15 of a core: music 5-19 min per video instead of 1-2.
+            shims = {p.pid for p in procs.values() if self.sh and p.ppid == self.sh and p.comm == "ffmpeg"}
             alive = set()
             for p in list(procs.values()):
-                if not ((p.sid == sid or (self.sh and p.ppid == self.sh)) and p.nice == CHILD and p.comm in ("ffmpeg", "ffprobe")):
+                if not ((p.sid == sid or (self.sh and p.ppid == self.sh) or p.ppid in shims) and p.nice == CHILD and p.comm in ("ffmpeg", "ffprobe")):
                     continue
                 alive.add(p.pid)
                 if p.pid in self.seen:
@@ -470,6 +522,32 @@ class Watcher:
             for p in list(procs.values()):
                 if p.comm == "ffmpeg" and p.nice == SHUTTLE and p.ppid in pool:
                     self.set_nice("R7b", p, 0)
+        # R9 (2026-12-21) small services first; R10 the FFlow workers' own python (it feeds the encoders), never their children
+        if self.cid:
+            for p in list(procs.values()):
+                if p.nice != SHUTTLE and RX_SERVICE.search(cmds.get(p.pid, "")) and self.in_container(p):
+                    self.set_nice("R9", p, SHUTTLE)
+            for pid in workers:
+                p = procs[pid]
+                if p.nice != WORKER and self.in_container(p):
+                    self.set_nice("R10", p, WORKER)
+            for p in list(procs.values()):
+                if p.nice == WORKER and p.ppid in workers and p.pid not in workers:
+                    self.set_nice("R10b", p, 0)
+        # R11 (2026-12-22) Remotion and map renders: own sessions below the spawn helper, so R2/R3 never see their Chrome. A map has a
+        # fixed limit of 300 s (normal 20-90 s, starved over 300 s = picture instead of the map), so it ranks with the animations.
+        if self.cid:
+            for rx, want in ((RX_REMOTION, remotion_nice()), (RX_GEOMAP, ANIM)):
+                tree = {p.pid for p in procs.values() if rx.search(cmds.get(p.pid, ""))}
+                grown = bool(tree)
+                while grown:
+                    more = {p.pid for p in procs.values() if p.ppid in tree and p.pid not in tree}
+                    tree |= more
+                    grown = bool(more)
+                for pid in tree:
+                    p = procs[pid]
+                    if p.nice != want and self.in_container(p):
+                        self.set_nice("R11", p, want)
         # R8
         if self.cid:
             hf = {p.pid for p in procs.values() if RX_HF.search(cmds.get(p.pid, ""))}

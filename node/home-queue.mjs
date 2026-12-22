@@ -44,8 +44,8 @@ export function createHomeQueue({getState,getCapacity,memoryGate,claim,isAborted
     ||w.resourceKey==='ffmpeg'&&['video-trim','video-normalize','video-normalize-candidate'].includes(w.homeKind))&&!isAborted(w.jobId);
   const claimable=w=>(!candidate(w)||candidateCount()<candidateCap())
     &&canClaim(candidate(w)?{...w,homeKind:'video-normalize'}:w,Array.from(scopes.values()));
-  // 50 Home slots plus up to 24 scopes parked in server recovery (home-dispatch-limit.cjs).
-  const capacity=()=>Math.max(0,Math.min(74,Number(getCapacity())||0));
+  // 120 Home dispatch slots (was 50; 2026-12-21 owner) plus up to 24 scopes parked in server recovery (home-dispatch-limit.cjs).
+  const capacity=()=>Math.max(0,Math.min(144,Number(getCapacity())||0));
   const api={
     async drain(){
       if(draining)return;

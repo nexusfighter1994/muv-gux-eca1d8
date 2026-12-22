@@ -1,0 +1,2 @@
+# 2026-12-21 owner: segments per minute in the UI (ui/vf-segment-rate.js); writes runtime/vf-segments.json
+* * * * * root /usr/bin/nice -n 10 /usr/bin/python3 /opt/aufsetzen/claude-watch/vf-segment-rate.py >/dev/null 2>&1

@@ -8,6 +8,23 @@ const fit = require('./slow-fit.cjs');
 const SLOW='()=>DRs(_r,bt,At.window.slowFactor,V,u)';
 const cli = '/app/engines/fflow/src/core/pc_black_cli.py';
 const enabled = () => !fs.existsSync('/data/runtime/vf-black-lead.off');
+// 2026-12-21 black-cap-v1: while trims were queued only 2 of these 3-7 s checks could run (5 with nothing else waiting):
+// 11 per minute, median wait 895 s, and every b-roll video segment needs one. `first` checks get the first free slots,
+// `max` in total. /data/runtime/vf-black-lead.json {"first": 6, "max": 8}, read every 5 s; {"first":2,"max":5} = as before.
+const CAPS = Object.freeze({first: 6, max: 8});
+function createCapReader({file='/data/runtime/vf-black-lead.json', read=p=>fs.readFileSync(p,'utf8'), now=Date.now}={}) {
+  let at=-Infinity, value=CAPS;
+  return ()=>{
+    const t=now();
+    if(t-at<5000 && t>=at)return value;
+    at=t; value=CAPS;
+    try{
+      const k=JSON.parse(read(file)), ok=n=>Number.isInteger(n)&&n>=1&&n<=12;
+      const max=ok(k?.max)?k.max:CAPS.max; value={max, first:Math.min(max, ok(k?.first)?k.first:CAPS.first)};
+    }catch{}
+    return value;
+  };
+}
 
 async function media(file) {
   const root = path.join(process.env.DATA_DIR || '/data','projects') + path.sep;
@@ -44,9 +61,9 @@ async function home(clip,signal) {
 }
 
 // Use the original queue's scope map, gate, claim and release. No FFlow pool worker
-// is needed for an analysis. Give at most two short probes the first free
+// is needed for an analysis. Give a few short probes (caps.first) the first free
 // slots; a continuously full render backlog must not starve the checks.
-function attach(queue, {scopes,capacity,getState,memoryGate,claim}, isAborted, ready) {
+function attach(queue, {scopes,capacity,getState,memoryGate,claim}, isAborted, ready, caps=createCapReader()) {
   const original=queue.drain;
   let running=false;
   const kinds=new Set([KIND,'black-legacy','slow-fit']);
@@ -57,9 +74,10 @@ function attach(queue, {scopes,capacity,getState,memoryGate,claim}, isAborted, r
     if(running)return;
     running=true;
     try {
-      await fill(2);
+      const {first,max}=caps();
+      await fill(first);
       await original.apply(this,args);
-      await fill(5);
+      await fill(max);
     } finally {running=false;}
   }
   async function fill(cap){
@@ -163,7 +181,8 @@ function install({original,detect,queue,parts,getContext,isAborted,takePod,load=
       if(!scope || typeof scope!=='object'){stats.local++;return callback();}
       if(scope.kind!==KIND || !queue.validScope(scope))throw Error('invalid black-lead lease');
       return dispatched(clipPath,lease,scope,callback);
-    },{homeKind:homeReady()?KIND:null,operation:'black-lead-check'});
+    // A short pause after one 'busy' answer must not turn the check into a server-only job: it waits for either side.
+    },{homeKind:live()?KIND:null,operation:'black-lead-check'});
   }
   function wrapper(opts){
     const scheduler=opts?.scheduler;
@@ -224,4 +243,4 @@ function install({original,detect,queue,parts,getContext,isAborted,takePod,load=
   }};
   return wrapper;
 }
-module.exports={install,attach,decodeResult,media};
+module.exports={install,attach,decodeResult,media,createCapReader,CAPS};

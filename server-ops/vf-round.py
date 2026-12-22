@@ -148,6 +148,19 @@ try:
         prob.append("vf-thumb-autofix laeuft nicht (Cron)")
 except Exception as _e:
     print("THUMBNAILS nicht lesbar: %s" % type(_e).__name__)
+# 7 videos the no-card guard paused (owner rule "statt Textkarte pausieren") and that are still paused (21.12.2026: I missed one
+# for 5 h). Do not just resume: a video resumed from saved work can flood SigLIP (vf-siglip-recovery-flood).
+try:
+    _nc = "/var/lib/docker/volumes/aufsetzen-apps_vidforge-data/_data/runtime/vf-no-card.jsonl"
+    _held = {}
+    for _l in open(_nc) if os.path.exists(_nc) else []:
+        try: _r = json.loads(_l); _held[_r["job"]] = _r
+        except Exception: pass
+    for _j, _r in _held.items():
+        _st = db.execute("select status from queue_jobs where id=?", (_j,)).fetchone()
+        if _st and _st[0] in ("paused", "pausing"):
+            prob.append("pausiert durch Textkarten-Regel: %s seit %sZ (Chunk %s Segment %s)" % (_j[:8], hm(_r["at"]), _r.get("chunk"), _r.get("segment")))
+except Exception as _e: prob.append("Textkarten-Pausen nicht lesbar: %s" % type(_e).__name__)
 print("PROBLEM " + " ; ".join(prob) if prob else "PROBLEME keine")
 if len(sys.argv) < 2:
     rs.pop("byAsk", None); rs["bad"] = bad

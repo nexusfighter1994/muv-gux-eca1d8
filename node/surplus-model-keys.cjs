@@ -8,7 +8,7 @@
 const fs = require('node:fs');
 const { AsyncLocalStorage } = require('node:async_hooks');
 
-const VERSION = 'surplus-model-keys-v25l';
+const VERSION = 'surplus-model-keys-v25m';
 const FILE = '/data/runtime/surplus-deepseek-key';
 const MODELS = new Set(['deepseek-v4.1-flash']);
 const KEY = /^inf_[A-Za-z0-9]{16,128}$/;
@@ -525,6 +525,10 @@ function quotaSkipMs(e, now = Date.now()) {
   // v25: Munito's spare capacity is full. It says so only after 6-100 s (9 of 19 text calls on 13.12.), so leave it alone for
   // two minutes instead of letting every call wait for the next refusal.
   if (/failed before the first token|Free usage runs at lower priority/i.test(text)) return 120000;
+  // v25m (2026-12-22): TokenRouter answers 403 insufficient_user_quota ("$0.00") while its free allowance is empty - 621 sure misses in
+  // 55 min - and 503 model_maintenance while the model is serviced. Both end by themselves: ask again after 10 / 5 min.
+  if (/insufficient_user_quota/i.test(text)) return 600000;
+  if (/model_maintenance|model is undergoing maintenance/i.test(text)) return 300000;
   // v20: CheapLLM's hourly free tier (25,000 in / 5,000 out tokens) is spent - Retry-After up to an hour
   if (/Free tier used up for this hour/i.test(text)) return 3600000;
   // v17: cli-proxy Gemini - all accounts busy/cooling down (503 auth_unavailable / no auth available) or quota exhausted

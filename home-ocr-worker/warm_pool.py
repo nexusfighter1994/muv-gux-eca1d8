@@ -36,9 +36,45 @@ DET_HOST_OFF = ROOT/'ocr-det-host-off'
 DET_STUCK_SEC = 45  # one picture takes ~0.2 s; a Run this long means the GPU driver hangs -> restart the host
 
 
+class GpuRecovery:
+    """vf-custom:ocr-gpu-recovery-v1 (2026-12-22). A graphics driver reset (Windows event 4101) breaks every DirectML session for good:
+    the children fell back to the CPU and stayed there (~8 threads instead of ~3) until somebody restarted the pool. A child that lost
+    the GPU is now replaced, and a detection host that only fails is restarted; each waits longer after every try that did not help."""
+    FIRST, LONGEST = 20.0, 900.0
+
+    def __init__(self, clock=time.monotonic):
+        self.clock, self.restarts, self.plan = clock, 0, {}
+
+    def due(self, key, lost, well):
+        """True when the thing named key lost the GPU and its next try is due."""
+        at, delay = self.plan.get(key, (None, self.FIRST))
+        if well:
+            self.plan.pop(key, None)
+            return False
+        if not lost:
+            return False
+        now = self.clock()
+        if at is not None and now < at:
+            return False
+        self.plan[key] = (now + delay, min(self.LONGEST, delay * 2))
+        self.restarts += 1
+        return True
+
+    def child(self, worker):
+        ready, backend = worker.ready, getattr(worker, 'backend', None)
+        if not ready:
+            return False
+        return self.due(id(worker), backend == 'cpu' or not ready.get('gpu'), backend in ('gpu', 'gpu-rec'))
+
+    def host(self, before, now):
+        done, failed = (now.get(k, 0) - before.get(k, 0) for k in ('done', 'failed'))
+        return self.due('host', done <= 0 and failed >= 3, done > 0)
+
+
 class DetHost:
     """Owns det_host.py: starts it, checks it every few seconds, restarts it when it died or hangs."""
-    def __init__(self, script=None, owner_pid=None, check_sec=5.0):
+    def __init__(self, script=None, owner_pid=None, check_sec=5.0, recovery=None):
+        self.recovery = recovery or GpuRecovery()
         from det_host import CONTRACT as DET_CONTRACT, ENV_KEY, ENV_PIPE, Link
         address = r'\\.\pipe\vf-ocr-det-%d-%s' % (os.getpid(), secrets.token_hex(8))
         key = secrets.token_hex(32)
@@ -62,9 +98,9 @@ class DetHost:
         if time.monotonic()-self.checked < self.check_sec:return
         self.checked = time.monotonic()
         try:
-            self.status = self.link.ping()
+            before, self.status = self.status, self.link.ping()
             self.misses = 0
-            if self.status.get('busySec',0) > DET_STUCK_SEC:self.end()
+            if self.status.get('busySec',0) > DET_STUCK_SEC or self.recovery.host(before, self.status):self.end()
         except Exception:
             self.misses += 1
             if self.misses >= 3:self.end()
@@ -309,7 +345,8 @@ def serve(token_file, parent_pid, port=18208, worker_script=None):
     script = worker_script or ROOT/'service.py'
     gpu=gpu_wanted()
     det_wanted=gpu and det_host_wanted() and worker_script is None
-    det_host,det_code=DetHost() if det_wanted else None,det_source()
+    recovery=GpuRecovery()
+    det_host,det_code=DetHost(recovery=recovery) if det_wanted else None,det_source()
     if det_host:
         from det_host import normal_priority
         normal_priority()
@@ -351,7 +388,8 @@ def serve(token_file, parent_pid, port=18208, worker_script=None):
             self.reply(200,dict(ready=bool(ready),contract=CONTRACT,sourceContract=source,capacity=len(pool.workers),
                                 gpuChildren=(len(pool.workers) if det_host else GPU_CHILDREN) if gpu else 0,gpuActive=on_gpu('full'),
                                 gpuRecChildren=(0 if det_host else GPU_REC_CHILDREN) if gpu else 0,gpuRecActive=on_gpu('rec'),
-                                detHost=dict(det_host.status,alive=det_host.alive(),starts=det_host.starts) if det_host else None,**value))
+                                detHost=dict(det_host.status,alive=det_host.alive(),starts=det_host.starts) if det_host else None,
+                                gpuRecoveries=recovery.restarts,**value))
         def do_POST(self):
             if not self.auth():return
             if self.path!='/ocr':self.reply(404,{});return
@@ -396,7 +434,11 @@ def serve(token_file, parent_pid, port=18208, worker_script=None):
                 except Exception:pass
             for _ in range(len(pool.workers)):
                 try:
-                    with pool.lease() as worker:worker.warm()
+                    with pool.lease() as worker:
+                        if det_host and recovery.child(worker):
+                            worker.backend=None
+                            worker.close()
+                        worker.warm()
                 except Exception:pass
             time.sleep(1)
     threading.Thread(target=maintain,daemon=True).start()

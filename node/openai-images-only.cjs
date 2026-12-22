@@ -30,6 +30,11 @@ function allowed(url, method = 'GET') {
   return true;
 }
 
+function guardedHost(url) {
+  const host = url.hostname.toLowerCase();
+  return host === 'api.openai.com' || host === 'chatgpt.com' || host.endsWith('.chatgpt.com');
+}
+
 function blocked(url) {
   const body = JSON.stringify({ error: { message: 'Blocked by vf-custom openai-images-only: the OpenAI API is used for images only (' + url.hostname + url.pathname + ')',
     type: 'vf_openai_images_only', code: 'vf_openai_images_only' } });
@@ -40,7 +45,9 @@ function wrap(fetchImpl, stats, isOn = enabled) {
   if (typeof fetchImpl !== 'function' || fetchImpl.__vfOpenAIImagesOnly) return fetchImpl;
   const guarded = function (input, init) {
     const url = urlOf(input);
-    if (url && isOn()) {
+    // 2026-12-20: read the knob file only for OpenAI/ChatGPT hosts (it was a readFileSync on EVERY provider call,
+    // ~1 % of the API main thread); every other host is allowed anyway, so the result is the same.
+    if (url && guardedHost(url) && isOn()) {
       const method = init?.method || (input && typeof input === 'object' && !(input instanceof URL) ? input.method : null) || 'GET';
       if (!allowed(url, method)) {
         stats.blocked += 1;
@@ -67,4 +74,4 @@ function install(g = globalThis) {
   return g.__vfOpenAIImagesOnly;
 }
 
-module.exports = { VERSION, KNOB, enabled, allowed, wrap, install };
+module.exports = { VERSION, KNOB, enabled, allowed, guardedHost, wrap, install };

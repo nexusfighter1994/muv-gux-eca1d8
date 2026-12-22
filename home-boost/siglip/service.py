@@ -1,9 +1,10 @@
 """Isolated FP32 SigLIP rank endpoint; no job queues or network image fetches."""
 import argparse
-from collections import OrderedDict
-from contextlib import contextmanager
+from collections import OrderedDict, deque
+from contextlib import contextmanager, nullcontext
 import base64
 import binascii
+import hashlib
 import hmac
 import io
 import json
@@ -29,6 +30,9 @@ MAX_BODY_BYTES = 64 * 1024 * 1024
 # Images per GPU forward (fastest on the GTX 980 Ti: 40 vs 51 ms/image at batch 1); recent text embeddings stay on the GPU.
 IMAGE_BATCH = 4
 TEXT_CACHE_SIZE = 512
+# vf-custom:siglip-image-cache-v1 (2026-12-22): the same picture is scored again and again for other queries of a video. The embedding
+# depends only on the picture bytes, so it is kept (768 floats = 3 KB each) and only the scores are computed anew.
+IMAGE_CACHE_SIZE = 40000
 # Text preprocessing exactly like the server engine (VidForge >= 2026.10.08: app/model.py).
 TEXT_MODE_SIGLIP2 = 'siglip2'
 TEXT_MODE_LEGACY = 'legacy'
@@ -179,6 +183,9 @@ class Ranker:
                                                torch_dtype=torch.float32).eval().to(device)
         self.lock = threading.Lock()
         self.text_cache, self.text_cache_lock = OrderedDict(), threading.Lock()
+        self.image_cache, self.image_cache_lock = OrderedDict(), threading.Lock()
+        self.image_hits = self.image_misses = 0
+        self.ab_plan, self.ab_read, self.ab_turn, self.ab_times = [('std', IMAGE_BATCH)], 0.0, 0, {}
 
     def embed_text(self, query, mode):
         text, kwargs = text_processor_call(query, mode)
@@ -202,7 +209,7 @@ class Ranker:
                 self.text_cache.move_to_end(key)
                 return hit
         with timed_lock(self.lock, wait()), self.torch.inference_mode():
-            value = self.embed_text(text, mode)
+            value = self.embed_text(text, mode).cpu()
         with self.text_cache_lock:
             self.text_cache[key] = value
             while len(self.text_cache) > TEXT_CACHE_SIZE:
@@ -229,16 +236,78 @@ class Ranker:
                     missing.append(t)
         if missing:
             with timed_lock(self.lock, wait()), self.torch.inference_mode():
-                batch_emb = self.embed_texts_batch(missing, mode)
+                batch_emb = self.embed_texts_batch(missing, mode).cpu()
             with self.text_cache_lock:
                 for idx, t in enumerate(missing):
-                    val = batch_emb[idx:idx + 1]
+                    val = batch_emb[idx:idx + 1].clone()
                     key = (mode, t)
                     self.text_cache[key] = val
                     found[t] = val
                 while len(self.text_cache) > TEXT_CACHE_SIZE:
                     self.text_cache.popitem(last=False)
         return [found[t] for t in texts]
+
+    # Comparison of attention kernels and batch sizes on live requests: runtime/siglip-ab.json = [["std", 4], ["math", 4], ...]; full
+    # batches take turns, health shows ms per picture. No file = std with IMAGE_BATCH.
+    def batches(self, count):
+        now = time.monotonic()
+        if now - self.ab_read > 5:
+            self.ab_read = now
+            try:
+                plan = json.loads((ROOT / 'runtime' / 'siglip-ab.json').read_text(encoding='utf-8'))
+                self.ab_plan = [(str(v), int(n)) for v, n in plan if v in ('std', 'math', 'mem') and 1 <= int(n) <= 16] or [('std', IMAGE_BATCH)]
+            except (OSError, ValueError, TypeError):
+                self.ab_plan = [('std', IMAGE_BATCH)]
+        start = 0
+        while start < count:
+            self.ab_turn += 1
+            variant, size = self.ab_plan[self.ab_turn % len(self.ab_plan)]
+            yield start, size, variant
+            start += size
+
+    def kernel(self, variant):
+        if variant == 'std':
+            return nullcontext()
+        from torch.nn.attention import SDPBackend, sdpa_kernel
+        return sdpa_kernel(dict(math=SDPBackend.MATH, mem=SDPBackend.EFFICIENT_ATTENTION)[variant])
+
+    def count(self, variant, size, images, seconds):
+        # called with the GPU lock held; only full batches are comparable
+        if images == size:
+            times = self.ab_times.setdefault('%s/%d' % (variant, size), deque(maxlen=400))
+            times.append(1000 * seconds / images)
+
+    def timings(self):
+        out = {}
+        for key, times in list(self.ab_times.items()):
+            values = sorted(times)
+            out[key] = dict(batches=len(values), p25=round(values[len(values) // 4], 1), p50=round(values[len(values) // 2], 1))
+        return out
+
+    def image_key(self, candidate):
+        raw = candidate.get('_raw_bytes')
+        if raw is None:
+            raw = candidate['_raw_bytes'] = base64.b64decode(candidate['image_base64'], validate=True)
+        return hashlib.blake2b(raw, digest_size=16).digest()
+
+    def cached_images(self, keys):
+        found = {}
+        with self.image_cache_lock:
+            for key in keys:
+                value = self.image_cache.get(key)
+                if value is not None:
+                    self.image_cache.move_to_end(key)
+                    found[key] = value
+            hits = sum(1 for key in keys if key in found)
+            self.image_hits += hits
+            self.image_misses += len(keys) - hits
+        return found
+
+    def store_images(self, fresh):
+        with self.image_cache_lock:
+            self.image_cache.update(fresh)
+            while len(self.image_cache) > IMAGE_CACHE_SIZE:
+                self.image_cache.popitem(last=False)
 
     def _prepare_pixel_values_u8(self, images):
         # vf-custom:fast-gpu-norm-v1 (2026-11-26): exact SiglipImageProcessorPil parity
@@ -284,11 +353,11 @@ class Ranker:
         # vf-custom:siglip-timeout-300-v1 (2026-11-12): at 75/120 s a full queue (20 in flight) timed out almost every
         # request (GPU 86-95 % busy, ~0 completed/min, server recomputed natively).
         def wait():
-            left = min(started + min(timeout, 240), started + timeout - 10) - time.monotonic() if not results else started + timeout - 10 - time.monotonic()
+            left = min(started + min(timeout, 240), started + timeout - 10) - time.monotonic() if not turns else started + timeout - 10 - time.monotonic()
             if left <= 0:
                 raise TimeoutError('GPU inference is busy')
             return left
-        results = []
+        results, turns = [], []
         # Same scoring as the server's tasks._score_fields: plain -> primary cosine;
         # extras -> max over positives minus negative_weight * max over negatives.
         pos_queries = [query] + (list(options['queries']) if options else [])
@@ -298,43 +367,55 @@ class Ranker:
         negatives = all_embeds[len(pos_queries):]
         positive_texts = torch.cat(positives)
         negative_texts = torch.cat(negatives) if negatives else None
-        for start in range(0, len(candidates), IMAGE_BATCH):
+        keys = [self.image_key(candidate) for candidate in candidates]
+        embeddings = self.cached_images(keys)
+        # Every missing picture once, in the order of the request.
+        missing = list({key: index for index, key in reversed(list(enumerate(keys))) if key not in embeddings}.values())[::-1]
+        for start, size, variant in self.batches(len(missing)):
             if time.monotonic() - started > timeout:
                 raise TimeoutError('Inference budget exhausted')
-            chunk = candidates[start:start + IMAGE_BATCH]
+            chunk = [candidates[index] for index in missing[start:start + size]]
             images = []
             try:
                 # Decoding and preprocessing run on the CPU outside the GPU lock (parallel across requests).
                 for candidate in chunk:
-                    raw_bytes = candidate.pop('_raw_bytes', None)
-                    images.append(decode_image(candidate['image_base64'], limits, raw=raw_bytes))
+                    images.append(decode_image(candidate['image_base64'], limits, raw=candidate.get('_raw_bytes')))
                 inputs = self._prepare_pixel_values_u8(images)
             finally:
                 for image in images:
                     image.close()
-            with timed_lock(self.lock, wait()), torch.inference_mode():
+            with timed_lock(self.lock, wait()), torch.inference_mode(), self.kernel(variant):
+                gpu_started = time.perf_counter()
                 embedding = self.image_features(inputs)
-                embedding = embedding / embedding.norm(dim=-1, keepdim=True)
-                query_matrix = (embedding @ positive_texts.T).cpu().tolist()
-                negative_matrix = (embedding @ negative_texts.T).cpu().tolist() if negative_texts is not None else None
-                del embedding
+                embedding = (embedding / embedding.norm(dim=-1, keepdim=True)).cpu()
+                self.count(variant, size, len(chunk), time.perf_counter() - gpu_started)
             del inputs
-            for index, candidate in enumerate(chunk):
-                query_scores = [float(v) for v in query_matrix[index]]
-                negative_scores = [float(v) for v in negative_matrix[index]] if negative_matrix is not None else []
-                if not all(math.isfinite(v) for v in query_scores + negative_scores):
-                    raise ValueError('Nonfinite score')
-                if options is None:
-                    result = dict(id=candidate['id'], score=round(query_scores[0], 6))
-                else:
-                    positive = max(query_scores)
-                    negative = max(negative_scores) if negative_scores else None
-                    combined = positive if negative is None else positive - options['weight'] * negative
-                    result = dict(id=candidate['id'], score=round(combined, 6), positive_score=round(positive, 6),
-                                  negative_score=None if negative is None else round(negative, 6),
-                                  query_scores=[round(v, 6) for v in query_scores])
-                result.update(rank=None, metadata=candidate.get('metadata', {}), error=None)
-                results.append(result)
+            turns.append(start)
+            fresh = {keys[index]: embedding[row:row + 1].clone() for row, index in enumerate(missing[start:start + size])}
+            embeddings.update(fresh)
+            self.store_images(fresh)
+        for candidate in candidates:
+            candidate.pop('_raw_bytes', None)
+        with torch.inference_mode():
+            matrix = torch.cat([embeddings[key] for key in keys])
+            query_matrix = (matrix @ positive_texts.T).tolist()
+            negative_matrix = (matrix @ negative_texts.T).tolist() if negative_texts is not None else None
+        for index, candidate in enumerate(candidates):
+            query_scores = [float(v) for v in query_matrix[index]]
+            negative_scores = [float(v) for v in negative_matrix[index]] if negative_matrix is not None else []
+            if not all(math.isfinite(v) for v in query_scores + negative_scores):
+                raise ValueError('Nonfinite score')
+            if options is None:
+                result = dict(id=candidate['id'], score=round(query_scores[0], 6))
+            else:
+                positive = max(query_scores)
+                negative = max(negative_scores) if negative_scores else None
+                combined = positive if negative is None else positive - options['weight'] * negative
+                result = dict(id=candidate['id'], score=round(combined, 6), positive_score=round(positive, 6),
+                              negative_score=None if negative is None else round(negative, 6),
+                              query_scores=[round(v, 6) for v in query_scores])
+            result.update(rank=None, metadata=candidate.get('metadata', {}), error=None)
+            results.append(result)
         results.sort(key=lambda item: item['score'], reverse=True)
         for rank, item in enumerate(results, 1):
             item['rank'] = rank
@@ -364,6 +445,8 @@ class State:
                     device_name=torch.cuda.get_device_name(0), cuda_available=torch.cuda.is_available(),
                     completed_gpu_tasks=self.completed, failed_gpu_tasks=self.failed,
                     configured_concurrency=self.config['siglipConcurrency'],
+                    image_cache=dict(entries=len(self.ranker.image_cache), hits=self.ranker.image_hits, misses=self.ranker.image_misses),
+                    ms_per_image=self.ranker.timings(),
                     gpu_inference_concurrency=1, active_tasks=self.active,
                     gpu_allocated_mb=round(torch.cuda.memory_allocated()/1048576, 1),
                     gpu_reserved_mb=round(torch.cuda.memory_reserved()/1048576, 1),
