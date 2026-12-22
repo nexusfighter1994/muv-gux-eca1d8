@@ -862,7 +862,7 @@ step with the most CPU or slot time, prove the result is the same, switch it on,
    Backup `backups/before-ocr-slot-wait-20261222`; back = that file + end the owner of port 18196 while `active` is 0.
 24. `queue-full-stop-v1` (API main thread; tests `test_queue_full_stop.py`): when a video finished, the dispatcher went through ALL waiting videos
    (145) and prepared each one twice, although our active-video limit refused every start after the first: 290 preparations, main thread
-   blocked 2-4 s per finished video (measured live 04:48Z: 2.93 s; `stall-why.py` + the "SERPHouse: this video sent" line showed the moment).
+   blocked 2-4 s per finished video (measured live 04:48Z: 2.93 s and 1.48 s, with the fix 04:58Z: 0.035 s; `stall-why.py` + the "SERPHouse: this video sent" line showed the moment).
    Now a refused start ends the walk when the limit is reached. Videos that start take the same steps as before. Built in by
    `queue-full-stop-install.py` (apply.py `node.queueFullStop`, disk bundle patched too); the running API has it from
    `server-ops/queue-full-stop-hot.mjs measure|on|status|undo`. Backup `backups/before-queue-full-stop-20261222`.
