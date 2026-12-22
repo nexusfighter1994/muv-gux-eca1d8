@@ -81,6 +81,8 @@ try {
         if (-not $graphicsRoot.StartsWith('E:\VidForgeHomeBoost\graphics-releases\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid graphics release root' }
         if (-not (Test-Path -LiteralPath (Join-Path $graphicsRoot 'motion-offload\runtime.json') -PathType Leaf)) { throw 'Frozen graphics release missing' }
         $env:VF_GRAPHICS_ROOT = $graphicsRoot
+        # 2026-12-21: jobs check only the pins they need (graphics-release-pins.py); the full 1 GB check runs once per start, in the background.
+        try { Start-Process -FilePath $Python -ArgumentList ('"' + (Join-Path $PSScriptRoot 'graphics-release-pins.py') + '"'), 'verify' -WorkingDirectory $PSScriptRoot -WindowStyle Hidden } catch { }
     }
     $process = Start-Process -FilePath $Python -ArgumentList $arguments -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput (Join-Path $PSScriptRoot 'worker.stdout.log') -RedirectStandardError (Join-Path $PSScriptRoot 'worker.stderr.log')
